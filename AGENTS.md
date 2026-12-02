@@ -540,3 +540,27 @@ Avant toute tâche, vérifier `git status --short --branch`, la branche courante
 - Ne jamais envoyer une worktree sale sur un serveur. Ne jamais publier des secrets ou données clients. Ne pas modifier les serveurs lorsque la demande l'interdit.
 
 État de bootstrap observé le 2026-12-02 : l'historique backend local a été réconcilié via PR #5; la branche frontend `develop` part de `main` CI-validée, mais le frontend Production contient un snapshot avec modifications locales et le frontend TEST ne référence pas de commit source. Ne pas promouvoir le frontend tant que ces sources ne sont pas rendues reproductibles. Voir `docs/development/git-workflow.md` et `docs/deployment/environments.md`.
+
+## 20. OBLIGATIONS PERMANENTES DE NON-RÉGRESSION ET DE LIVRAISON
+
+Avant une modification, décrire l’état fonctionnel de départ et les chemins touchés parmi React, Nginx/Gateway, AuthService, les six services consommateurs, les API, MariaDB et les déploiements. Reproduire le défaut avec un test automatisé lorsque le contexte le permet. Limiter le correctif à la cause démontrée, préserver les contrats API et ajouter un test de non-régression. Ne jamais désactiver un test, remplacer une erreur par une réponse factice ou déclarer un contrôle réussi sans preuve.
+
+Avant fusion, exécuter les tests ciblés et exiger toutes les validations CI configurées pour la branche de destination. Les jobs ignorés ne comptent pas comme réussite d’un contrôle requis : confirmer que leur condition de branche ou d’événement les exclut légitimement. Ne pas intégrer si un contrôle requis échoue ou reste en attente.
+
+Avant toute écriture sur TEST, vérifier le baseline HTTP, la branche et le SHA réellement déployés, l’identité `vicartech-oracle-test` (nom d’hôte et comparaison du `machine-id` avec l’enregistrement privé de l’opérateur), l’état APT/dpkg, les services et la présence de la release frontend. Vérifier une sauvegarde chiffrée exploitable, le plan de rollback et les migrations avant toute mutation. Si un de ces contrôles échoue, arrêter avant de modifier le serveur.
+
+Une release backend ne doit jamais retirer ni remplacer le frontend actif. Les builds et leurs versions sont conservés séparément et référencés par des chemins immuables. La Gateway doit servir le véritable `index.html`, chaque asset JS/CSS référencé et les routes SPA directes. La réussite backend seule ne vaut pas validation de release.
+
+Après chaque déploiement TEST, vérifier HTTPS/certificat, Nginx, Gateway, les sept microservices, MariaDB, le SHA déployé, le nom de cookie effectif, la page React, les assets et une route SPA rechargée. Exécuter les tests navigateur Playwright/e2e existants quand leur environnement synthétique et isolé est disponible. Si le compte, l’outil ou l’environnement manque, déclarer le contrôle non exécuté; ne jamais le remplacer par un faux succès.
+
+Tout échec d’un contrôle critique après bascule rend le déploiement échoué : restaurer les liens de code et configurations sauvegardés, préserver les bases et volumes, puis refaire les contrôles sur l’ancienne release. Ne jamais restaurer automatiquement une base de données ni annuler une migration pouvant contenir des écritures récentes. Si le rollback applicatif n’est pas sûr ou échoue, arrêter les changements et demander une intervention humaine.
+
+Les protections GitHub doivent imposer Pull Request, CI stricte et interdiction des push forcés, suppressions et contournements sur chaque branche permanente existante. Respecter `feature/fix → develop → test → release → main`; ne créer une branche d’environnement frontend qu’après avoir rendu sa release existante reproductible. Mettre à jour les documents CI/CD et rollback existants lorsque les contrôles ou procédures changent.
+
+Le compte rendu final distingue explicitement : développé, testé localement, CI, fusionné, déployé, contrôlé dans le navigateur et rollback disponible. Inclure les SHA frontend/backend observés, tests passés/ignorés/échoués et les limites constatées.
+
+## 21. VÉRIFICATION OBLIGATOIRE DE L’IDENTITÉ DES SERVEURS
+
+Avant toute modification d’un serveur, consulter le registre privé persistant de l’opérateur, situé hors des dépôts Git à `~/.ssh/garagetech-oracle-test-identity`, puis vérifier par une connexion SSH avec contrôle strict de l’hôte que le nom d’hôte et l’empreinte SHA-256 de `/etc/machine-id` correspondent au registre. Pour Oracle TEST, vérifier aussi l’adresse et l’OCID de l’instance. Ne jamais afficher ni enregistrer la valeur brute de `machine-id` dans les journaux ou les dépôts.
+
+Arrêter avant toute écriture si le registre manque, si une valeur diffère, si l’hôte SSH n’est pas épinglé ou si la cible ne correspond pas à l’environnement demandé. Un registre TEST ne donne aucune autorisation pour modifier HOME, OFFICE, RELEASE ou PRODUCTION. Après toute modification du registre privé, préserver son accès restreint à l’opérateur et ne jamais le copier dans un dépôt, un artefact CI ou un journal.

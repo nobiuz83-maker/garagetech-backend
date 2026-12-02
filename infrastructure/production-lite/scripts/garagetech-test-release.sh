@@ -228,23 +228,41 @@ PY
 }
 
 restore_configuration_and_code_on_failure() {
+  local original_exit_status="$?"
   local service_name
+  local rollback_failed=false
 
   if [[ "$deployment_succeeded" == true ]]; then
     return
   fi
   if [[ "$release_link_switched" == true && -n "$previous_release" ]]; then
-    switch_current_release "$previous_release" || true
+    if ! switch_current_release "$previous_release"; then
+      echo "Automatic rollback could not restore the previous release links." >&2
+      rollback_failed=true
+    fi
+  elif [[ "$release_link_switched" == true ]]; then
+    echo "Automatic rollback has no previous release target." >&2
+    rollback_failed=true
   fi
   if [[ -n "$configuration_snapshot" && -d "$configuration_snapshot" ]]; then
     for service_name in clients appointments interventions inventory billing accounting; do
       if [[ -f "$configuration_snapshot/$service_name.env" ]]; then
-        cp -a "$configuration_snapshot/$service_name.env" "/etc/vicartech/services/$service_name.env" || true
+        if ! cp -a "$configuration_snapshot/$service_name.env" "/etc/vicartech/services/$service_name.env"; then
+          echo "Automatic rollback could not restore $service_name configuration." >&2
+          rollback_failed=true
+        fi
       fi
     done
   fi
   if [[ "$release_link_switched" == true ]]; then
-    systemctl reload php8.3-fpm || true
+    if systemctl reload php8.3-fpm && check_gateway_health && check_frontend_health; then
+      echo "ROLLBACK_VALIDATION=passed"
+      echo "The previous backend and React frontend are responding after rollback." >&2
+    else
+      echo "ROLLBACK_VALIDATION=failed" >&2
+      echo "The previous release failed HTTP validation after rollback; human intervention is required." >&2
+      rollback_failed=true
+    fi
   fi
   if [[ -n "$temporary_directory" && -d "$temporary_directory" ]]; then
     rm -rf "$temporary_directory"
@@ -255,6 +273,10 @@ restore_configuration_and_code_on_failure() {
   if [[ -n "$configuration_snapshot" && -d "$configuration_snapshot" ]]; then
     rm -rf "$configuration_snapshot"
   fi
+  if [[ "$rollback_failed" == true ]]; then
+    echo "AUTOMATIC_ROLLBACK_FAILED=1" >&2
+  fi
+  return "$original_exit_status"
 }
 
 deploy_release() {
@@ -389,7 +411,7 @@ deploy_release() {
     "$release_directory/infrastructure/production-lite/scripts/garagetech-test-release.sh" \
     /usr/local/sbin/.garagetech-test-release.next
   mv -Tf /usr/local/sbin/.garagetech-test-release.next /usr/local/sbin/garagetech-test-release
-  install -o root -g root -m 0750 \
+  install -o root -g root -m 0755 \
     "$release_directory/infrastructure/production-lite/scripts/garagetech-test-ssh-gateway.sh" \
     /usr/local/libexec/.garagetech-test-ssh-gateway.next
   mv -Tf /usr/local/libexec/.garagetech-test-ssh-gateway.next /usr/local/libexec/garagetech-test-ssh-gateway
@@ -437,9 +459,15 @@ PY
   fi
   switch_current_release "$release_directory"
   if ! systemctl reload php8.3-fpm || ! check_gateway_health || ! check_frontend_health; then
-    [[ -n "$old_release" ]] && switch_current_release "$old_release"
-    systemctl reload php8.3-fpm || true
-    fail "Rollback health checks failed; the prior code release was restored. Database state was not changed."
+    if [[ -z "$old_release" ]] || ! switch_current_release "$old_release"; then
+      fail "The selected rollback release failed health validation and the previous release could not be restored. Human intervention is required; database state was not changed."
+    fi
+    if ! systemctl reload php8.3-fpm || ! check_gateway_health || ! check_frontend_health; then
+      fail "The selected rollback release failed and the previous release also failed health validation. Human intervention is required; database state was not changed."
+    fi
+    echo "The selected rollback release failed health validation; the previous release was restored and verified." >&2
+    echo "ROLLBACK_VALIDATION=passed"
+    fail "The requested release was not activated. The previously active release is healthy; database state was not changed."
   fi
   write_release_manifest "$release_sha" "$(basename "${old_release:-}")" "$previous_backup_archive" "$frontend_source"
   echo "Gateway and all seven microservice health endpoints returned HTTP 200."
