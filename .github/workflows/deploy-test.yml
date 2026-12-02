@@ -210,6 +210,7 @@ jobs:
             "deploy $RELEASE_SHA $archive_sha" < "$archive_file" | tee "$RUNNER_TEMP/deployment-result.txt"
           grep -Fx "DEPLOYED_BACKEND_SHA=$RELEASE_SHA" "$RUNNER_TEMP/deployment-result.txt"
           grep -Fx 'FRONTEND_HEALTH=ok' "$RUNNER_TEMP/deployment-result.txt"
+          grep -Fx 'CSRF_HEALTH=ok' "$RUNNER_TEMP/deployment-result.txt"
 
       - name: Retrieve the encrypted pre-deployment backup
         env:
