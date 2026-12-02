@@ -411,7 +411,7 @@ deploy_release() {
     "$release_directory/infrastructure/production-lite/scripts/garagetech-test-release.sh" \
     /usr/local/sbin/.garagetech-test-release.next
   mv -Tf /usr/local/sbin/.garagetech-test-release.next /usr/local/sbin/garagetech-test-release
-  install -o root -g root -m 0755 \
+  install -o root -g garagetech-deploy -m 0750 \
     "$release_directory/infrastructure/production-lite/scripts/garagetech-test-ssh-gateway.sh" \
     /usr/local/libexec/.garagetech-test-ssh-gateway.next
   mv -Tf /usr/local/libexec/.garagetech-test-ssh-gateway.next /usr/local/libexec/garagetech-test-ssh-gateway
