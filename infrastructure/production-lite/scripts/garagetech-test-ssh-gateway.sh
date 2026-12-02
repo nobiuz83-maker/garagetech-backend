@@ -36,6 +36,13 @@ case "$operation" in
     }
     sudo -n /usr/local/sbin/garagetech-test-release health
     ;;
+  preflight)
+    [[ -z "${release_sha:-}" && -z "${archive_sha:-}" && -z "${extra:-}" ]] || {
+      echo "Invalid deployment preflight request." >&2
+      exit 2
+    }
+    sudo -n /usr/local/sbin/garagetech-test-release preflight
+    ;;
   backup)
     [[ -z "${release_sha:-}" && -z "${archive_sha:-}" && -z "${extra:-}" ]] || {
       echo "Invalid backup request." >&2
