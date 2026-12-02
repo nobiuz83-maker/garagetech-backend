@@ -68,4 +68,6 @@ ssh -N -o ExitOnForwardFailure=yes \
 
 Import `/tmp/vicartech-test-ca/ca.crt` as a trusted certificate authority in the browser, then open `https://vicartech-test.localhost:9444`. The `.localhost` hostname keeps TEST cookies separate from any application using `localhost`; `SESSION_COOKIE` is `vicartech-test-session`, while Laravel's `XSRF-TOKEN` name is shared and therefore depends on the distinct hostname. Keep the tunnel running while using the application.
 
+Every service that validates browser sessions must set `AUTH_SESSION_COOKIE_NAME` to the Auth service's `SESSION_COOKIE` value. In this TEST profile, both values must be `vicartech-test-session`; a business service's own `SESSION_COOKIE` remains separate.
+
 No business account is provisioned. Login and authenticated workflows therefore remain unavailable until a separate, explicitly approved test-account setup. No production records were imported.
