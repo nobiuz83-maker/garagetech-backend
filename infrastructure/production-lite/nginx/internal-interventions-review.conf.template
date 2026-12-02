@@ -1,0 +1,33 @@
+# Preserve the Apache rule: Billing alone can request intervention status.
+server {
+    listen 127.0.0.1:8443 ssl;
+    server_name interventions-service.internal interventions-service;
+    root INTERVENTIONS_SERVICE_ROOT/public;
+    ssl_certificate /etc/vicartech/tls/interventions-service/server.crt;
+    ssl_certificate_key /etc/vicartech/tls/interventions-service/server.key;
+    ssl_client_certificate /etc/vicartech/tls/ca.crt;
+    ssl_verify_client on;
+    ssl_verify_depth 1;
+
+    location = /__internal-mtls-health {
+        if ($ssl_client_s_dn_cn != "gateway") { return 403; }
+        return 204;
+    }
+    location ~ ^/api/internal/v1/interventions/[0-9a-fA-F-]+/status$ {
+        if ($request_method != GET) { return 403; }
+        if ($ssl_client_s_dn_cn != "billing-service") { return 403; }
+        try_files $uri @laravel;
+    }
+    location / {
+        if ($ssl_client_s_dn_cn != "gateway") { return 403; }
+        try_files $uri @laravel;
+    }
+    location = /index.php { return 404; }
+    location @laravel {
+        include /etc/nginx/snippets/vicartech/fastcgi-laravel.conf;
+        fastcgi_param SCRIPT_FILENAME INTERVENTIONS_SERVICE_ROOT/public/index.php;
+        fastcgi_param DOCUMENT_ROOT INTERVENTIONS_SERVICE_ROOT/public;
+        fastcgi_pass unix:/run/php/php8.3-fpm-interventions-service.sock;
+    }
+    location ~ /\. { deny all; }
+}

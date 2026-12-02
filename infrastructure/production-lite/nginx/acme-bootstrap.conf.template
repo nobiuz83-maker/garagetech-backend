@@ -1,0 +1,15 @@
+# Temporary HTTP-only challenge server. It serves no React or API content.
+server {
+    listen 80;
+    server_name APP_DOMAIN;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 404;
+    }
+}

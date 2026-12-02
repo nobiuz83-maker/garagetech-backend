@@ -1,0 +1,34 @@
+# Replace markers and install as the appointments-service 127.0.0.1:8443 vhost.
+# Include the shared http-context certificate CN map before loading this file.
+server {
+    listen 127.0.0.1:8443 ssl;
+    server_name appointments-service.internal appointments-service;
+    root APPOINTMENTS_SERVICE_ROOT/public;
+    ssl_certificate /etc/vicartech/tls/appointments-service/server.crt;
+    ssl_certificate_key /etc/vicartech/tls/appointments-service/server.key;
+    ssl_client_certificate /etc/vicartech/tls/ca.crt;
+    ssl_verify_client on;
+    ssl_verify_depth 1;
+
+    location = /__internal-mtls-health {
+        if ($ssl_client_s_dn_cn != "gateway") { return 403; }
+        return 204;
+    }
+    location ~ ^/api/v1/appointments/[0-9a-fA-F-]+$ {
+        if ($request_method != GET) { return 403; }
+        if ($ssl_client_s_dn_cn != "interventions-service") { return 403; }
+        try_files $uri @laravel;
+    }
+    location / {
+        if ($ssl_client_s_dn_cn != "gateway") { return 403; }
+        try_files $uri @laravel;
+    }
+    location = /index.php { return 404; }
+    location @laravel {
+        include /etc/nginx/snippets/vicartech/fastcgi-laravel.conf;
+        fastcgi_param SCRIPT_FILENAME APPOINTMENTS_SERVICE_ROOT/public/index.php;
+        fastcgi_param DOCUMENT_ROOT APPOINTMENTS_SERVICE_ROOT/public;
+        fastcgi_pass unix:/run/php/php8.3-fpm-appointments-service.sock;
+    }
+    location ~ /\. { deny all; }
+}
