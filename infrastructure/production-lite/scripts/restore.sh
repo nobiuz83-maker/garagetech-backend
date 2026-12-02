@@ -37,11 +37,20 @@ PY
 }
 validate_archive_paths "$temporary_directory/backup.tar.gz"
 tar -xzf "$temporary_directory/backup.tar.gz" -C "$temporary_directory"
+declare -A service_databases=(
+  [auth]=auth_db
+  [clients]=vicartech_clients
+  [appointments]=vicartech_appointments
+  [interventions]=vicartech_interventions
+  [inventory]=vicartech_inventory
+  [billing]=vicartech_billing
+  [accounting]=vicartech_accounting
+)
 service_names=(auth clients appointments interventions inventory billing accounting)
 
 # Validate every target before importing any data.
 for service_name in "${service_names[@]}"; do
-  database_name="vicartech_${service_name}"
+  database_name="${service_databases[$service_name]}"
   dump_file="$temporary_directory/${database_name}.sql"
   [[ -s "$dump_file" ]] || { echo "Backup is missing a database dump." >&2; exit 1; }
   table_count="$(mariadb --defaults-extra-file="$mysql_defaults_file" \
@@ -62,7 +71,7 @@ for service_name in appointments billing; do
 done
 
 for service_name in "${service_names[@]}"; do
-  database_name="vicartech_${service_name}"
+  database_name="${service_databases[$service_name]}"
   mariadb --defaults-extra-file="$mysql_defaults_file" "$database_name" \
     < "$temporary_directory/${database_name}.sql"
 done

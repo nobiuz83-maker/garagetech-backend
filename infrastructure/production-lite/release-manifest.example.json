@@ -1,0 +1,13 @@
+{
+  "backend": {
+    "commit": "REPLACE_WITH_FULL_BACKEND_COMMIT_SHA",
+    "ref": "refs/heads/main",
+    "ciConclusion": "success"
+  },
+  "frontend": {
+    "commit": "REPLACE_WITH_FULL_FRONTEND_COMMIT_SHA",
+    "ref": "refs/heads/main",
+    "ciConclusion": "success"
+  },
+  "releaseWorkflowRunId": "REPLACE_WITH_PROTECTED_WORKFLOW_RUN_ID"
+}

@@ -18,9 +18,18 @@ trap 'rm -rf "$temporary_directory"' EXIT
 payload_directory="$temporary_directory/payload"
 install -d -m 0700 "$payload_directory"
 
+declare -A service_databases=(
+  [auth]=auth_db
+  [clients]=vicartech_clients
+  [appointments]=vicartech_appointments
+  [interventions]=vicartech_interventions
+  [inventory]=vicartech_inventory
+  [billing]=vicartech_billing
+  [accounting]=vicartech_accounting
+)
 service_names=(auth clients appointments interventions inventory billing accounting)
 for service_name in "${service_names[@]}"; do
-  database_name="vicartech_${service_name}"
+  database_name="${service_databases[$service_name]}"
   mariadb-dump --defaults-extra-file="$mysql_defaults_file" \
     --single-transaction --routines --events --triggers "$database_name" \
     > "$payload_directory/${database_name}.sql"
