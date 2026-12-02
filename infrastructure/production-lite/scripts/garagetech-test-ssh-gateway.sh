@@ -5,6 +5,13 @@ incoming_directory="/var/lib/garagetech-test-deploy/incoming"
 read -r operation release_sha archive_sha extra <<< "${SSH_ORIGINAL_COMMAND:-}"
 
 case "$operation" in
+  identity)
+    [[ -z "${release_sha:-}" && -z "${archive_sha:-}" && -z "${extra:-}" ]] || {
+      echo "Invalid identity request." >&2
+      exit 2
+    }
+    sudo -n /usr/local/sbin/garagetech-test-release identity
+    ;;
   deploy)
     [[ "$release_sha" =~ ^[a-f0-9]{40}$ && "$archive_sha" =~ ^[a-f0-9]{64}$ && -z "${extra:-}" ]] || {
       echo "Invalid deployment request." >&2
