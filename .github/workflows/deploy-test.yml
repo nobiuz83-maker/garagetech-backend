@@ -66,17 +66,23 @@ jobs:
             fi
           fi
           [[ "$release_sha" =~ ^[a-f0-9]{40}$ ]]
+          ci_idle_attempts=0
           for attempt in $(seq 1 60); do
-            ci_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=test&head_sha=$release_sha" \
-              --jq '[.workflow_runs[] | select(.name == "ViCarTech CI" and .event == "push")] | length')"
-            ci_successes="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=test&head_sha=$release_sha&status=completed" \
-              --jq '[.workflow_runs[] | select(.name == "ViCarTech CI" and .event == "push" and .conclusion == "success")] | length')"
+            ci_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=test&head_sha=$release_sha" \
+              --jq '[.workflow_runs[] | select(.event == "push")] | length')"
+            ci_successes="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=test&head_sha=$release_sha&status=completed" \
+              --jq '[.workflow_runs[] | select(.event == "push" and .conclusion == "success")] | length')"
             if [[ "$ci_successes" -gt 0 ]]; then
               break
             fi
-            ci_running="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=test&head_sha=$release_sha" \
-              --jq '[.workflow_runs[] | select(.name == "ViCarTech CI" and .event == "push" and .status != "completed")] | length')"
-            if [[ "$attempt" -eq 60 || ( "$ci_runs" -gt 0 && "$ci_running" -eq 0 ) ]]; then
+            ci_running="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=test&head_sha=$release_sha" \
+              --jq '[.workflow_runs[] | select(.event == "push" and .status != "completed")] | length')"
+            if [[ "$ci_runs" -gt 0 && "$ci_running" -eq 0 ]]; then
+              ci_idle_attempts=$((ci_idle_attempts + 1))
+            else
+              ci_idle_attempts=0
+            fi
+            if [[ "$attempt" -eq 60 || "$ci_idle_attempts" -ge 3 ]]; then
               echo "No successful ViCarTech CI run exists for TEST commit $release_sha." >&2
               exit 1
             fi
@@ -98,6 +104,10 @@ jobs:
           TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
           TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
           TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+          TEST_EXPECTED_HOSTNAME: ${{ secrets.TEST_EXPECTED_HOSTNAME }}
+          TEST_EXPECTED_PRIVATE_IPV4: ${{ secrets.TEST_EXPECTED_PRIVATE_IPV4 }}
+          TEST_EXPECTED_INSTANCE_OCID: ${{ secrets.TEST_EXPECTED_INSTANCE_OCID }}
+          TEST_EXPECTED_MACHINE_ID_SHA256: ${{ secrets.TEST_EXPECTED_MACHINE_ID_SHA256 }}
         run: |
           set -euo pipefail
           for secret_name in TEST_SSH_HOST TEST_SSH_USER TEST_SSH_PRIVATE_KEY TEST_SSH_KNOWN_HOSTS; do
@@ -110,6 +120,12 @@ jobs:
             echo 'TEST_SSH_USER must be the restricted garagetech-deploy account.' >&2
             exit 1
           }
+          for secret_name in TEST_EXPECTED_HOSTNAME TEST_EXPECTED_PRIVATE_IPV4 TEST_EXPECTED_INSTANCE_OCID TEST_EXPECTED_MACHINE_ID_SHA256; do
+            [[ -n "${!secret_name}" ]] || {
+              echo "GitHub Environment 'test' is missing $secret_name." >&2
+              exit 1
+            }
+          done
 
       - name: Verify TEST services and preserved React build before deployment
         env:
@@ -117,6 +133,10 @@ jobs:
           TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
           TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
           TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+          TEST_EXPECTED_HOSTNAME: ${{ secrets.TEST_EXPECTED_HOSTNAME }}
+          TEST_EXPECTED_PRIVATE_IPV4: ${{ secrets.TEST_EXPECTED_PRIVATE_IPV4 }}
+          TEST_EXPECTED_INSTANCE_OCID: ${{ secrets.TEST_EXPECTED_INSTANCE_OCID }}
+          TEST_EXPECTED_MACHINE_ID_SHA256: ${{ secrets.TEST_EXPECTED_MACHINE_ID_SHA256 }}
         run: |
           set -euo pipefail
           eval "$(ssh-agent -s)" >/dev/null
@@ -125,6 +145,12 @@ jobs:
           install -d -m 0700 "$HOME/.ssh"
           printf '%s\n' "$TEST_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
+          identity_result="$(ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$TEST_SSH_USER@$TEST_SSH_HOST" identity)"
+          grep -Fxq "TEST_HOSTNAME=$TEST_EXPECTED_HOSTNAME" <<< "$identity_result"
+          grep -Fxq "TEST_PRIVATE_IPV4=$TEST_EXPECTED_PRIVATE_IPV4" <<< "$identity_result"
+          grep -Fxq "TEST_INSTANCE_OCID=$TEST_EXPECTED_INSTANCE_OCID" <<< "$identity_result"
+          grep -Fxq "TEST_MACHINE_ID_SHA256=$TEST_EXPECTED_MACHINE_ID_SHA256" <<< "$identity_result"
+          echo 'TEST_IDENTITY_CHECK=passed'
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$TEST_SSH_USER@$TEST_SSH_HOST" preflight \
             | tee "$RUNNER_TEMP/test-preflight-result.txt"
           grep -Fx 'FRONTEND_ARTIFACT=ok' "$RUNNER_TEMP/test-preflight-result.txt"
@@ -227,6 +253,10 @@ jobs:
           TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
           TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
           TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+          TEST_EXPECTED_HOSTNAME: ${{ secrets.TEST_EXPECTED_HOSTNAME }}
+          TEST_EXPECTED_PRIVATE_IPV4: ${{ secrets.TEST_EXPECTED_PRIVATE_IPV4 }}
+          TEST_EXPECTED_INSTANCE_OCID: ${{ secrets.TEST_EXPECTED_INSTANCE_OCID }}
+          TEST_EXPECTED_MACHINE_ID_SHA256: ${{ secrets.TEST_EXPECTED_MACHINE_ID_SHA256 }}
         run: |
           set -euo pipefail
           for secret_name in TEST_SSH_HOST TEST_SSH_USER TEST_SSH_PRIVATE_KEY TEST_SSH_KNOWN_HOSTS; do
@@ -236,6 +266,12 @@ jobs:
             }
           done
           [[ "$TEST_SSH_USER" == garagetech-deploy ]]
+          for secret_name in TEST_EXPECTED_HOSTNAME TEST_EXPECTED_PRIVATE_IPV4 TEST_EXPECTED_INSTANCE_OCID TEST_EXPECTED_MACHINE_ID_SHA256; do
+            [[ -n "${!secret_name}" ]] || {
+              echo "GitHub Environment 'test' is missing $secret_name." >&2
+              exit 1
+            }
+          done
 
       - name: Roll back to the selected previously deployed SHA
         env:
@@ -243,6 +279,10 @@ jobs:
           TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
           TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
           TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+          TEST_EXPECTED_HOSTNAME: ${{ secrets.TEST_EXPECTED_HOSTNAME }}
+          TEST_EXPECTED_PRIVATE_IPV4: ${{ secrets.TEST_EXPECTED_PRIVATE_IPV4 }}
+          TEST_EXPECTED_INSTANCE_OCID: ${{ secrets.TEST_EXPECTED_INSTANCE_OCID }}
+          TEST_EXPECTED_MACHINE_ID_SHA256: ${{ secrets.TEST_EXPECTED_MACHINE_ID_SHA256 }}
           RELEASE_SHA: ${{ needs.resolve-release.outputs.commit_sha }}
         run: |
           set -euo pipefail
@@ -252,5 +292,11 @@ jobs:
           install -d -m 0700 "$HOME/.ssh"
           printf '%s\n' "$TEST_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
+          identity_result="$(ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$TEST_SSH_USER@$TEST_SSH_HOST" identity)"
+          grep -Fxq "TEST_HOSTNAME=$TEST_EXPECTED_HOSTNAME" <<< "$identity_result"
+          grep -Fxq "TEST_PRIVATE_IPV4=$TEST_EXPECTED_PRIVATE_IPV4" <<< "$identity_result"
+          grep -Fxq "TEST_INSTANCE_OCID=$TEST_EXPECTED_INSTANCE_OCID" <<< "$identity_result"
+          grep -Fxq "TEST_MACHINE_ID_SHA256=$TEST_EXPECTED_MACHINE_ID_SHA256" <<< "$identity_result"
+          echo 'TEST_IDENTITY_CHECK=passed'
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$TEST_SSH_USER@$TEST_SSH_HOST" \
             "rollback $RELEASE_SHA"

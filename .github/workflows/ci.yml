@@ -81,6 +81,9 @@ jobs:
           done
           grep -Fq 'FRONTEND_ARTIFACT=ok' .github/workflows/deploy-test.yml
           grep -Fq 'FRONTEND_HEALTH=ok' .github/workflows/deploy-test.yml
+          grep -Fq 'actions/workflows/ci.yml/runs' .github/workflows/deploy-test.yml
+          grep -Fq 'TEST_IDENTITY_CHECK=passed' .github/workflows/deploy-test.yml
+          grep -Fq 'TEST_EXPECTED_MACHINE_ID_SHA256' .github/workflows/deploy-test.yml
           grep -Fq 'ROLLBACK_VALIDATION=passed' infrastructure/production-lite/scripts/garagetech-test-release.sh
           grep -Fq 'AUTOMATIC_ROLLBACK_FAILED=1' infrastructure/production-lite/scripts/garagetech-test-release.sh
           grep -A2 -Fq 'install -o root -g garagetech-deploy -m 0750 \' \
