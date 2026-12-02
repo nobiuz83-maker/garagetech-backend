@@ -67,6 +67,18 @@ class RemoteIdentityTest extends TestCase
         });
     }
 
+    public function test_legacy_authentication_uses_the_configured_auth_service_cookie_name(): void
+    {
+        config()->set('remote_auth.session_cookie', 'vicartech-test-session');
+        Http::fake(['*' => Http::response(['subject' => '17', 'permission' => 'appointments.read', 'allowed' => true], 200)]);
+
+        $this->withUnencryptedCookie('vicartech-test-session', 'test-session-value')
+            ->getJson('/api/internal/identity-check')
+            ->assertOk();
+
+        Http::assertSent(fn (OutgoingRequest $request): bool => $request->hasHeader('Cookie', 'vicartech-test-session=test-session-value'));
+    }
+
     public function test_a_write_forwards_the_csrf_token_and_uses_the_write_permission(): void
     {
         Http::fake(['*' => Http::response(['subject' => '17', 'permission' => 'appointments.write', 'allowed' => true], 200)]);

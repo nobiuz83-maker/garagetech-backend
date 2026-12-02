@@ -82,6 +82,17 @@ class AppointmentDomainTest extends TestCase
             'status' => 'scheduled', 'serviceType' => 'Fictional', 'description' => 'Test booking', 'notes' => '', 'address' => ''];
     }
 
+    public function test_company_authentication_uses_the_configured_auth_service_cookie_name(): void
+    {
+        config()->set('company_security.session_cookie', 'vicartech-test-session');
+        $this->withUnencryptedCookie('vicartech-test-session', 'test-session-value');
+
+        $this->getJson('/api/v1/appointments')->assertOk();
+
+        Http::assertSent(fn (OutgoingRequest $request): bool => str_contains($request->url(), '/api/internal/v2/session/validate')
+            && $request->hasHeader('Cookie', 'vicartech-test-session=test-session-value'));
+    }
+
     public function test_creation_retains_a_remote_reference_before_committing_local_relations(): void
     {
         $created = $this->postJson('/api/v1/appointments', $this->input())->assertCreated();

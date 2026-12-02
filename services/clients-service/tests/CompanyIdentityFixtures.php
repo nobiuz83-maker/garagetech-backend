@@ -39,7 +39,7 @@ trait CompanyIdentityFixtures
             'version' => 1,
             'data' => json_encode(['schemaVersion' => 1, 'distinctAuthorPermissions' => []], JSON_THROW_ON_ERROR),
         ]);
-        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque-session')
+        $this->withUnencryptedCookie(config('company_security.session_cookie'), 'opaque-session')
             ->withHeaders([
                 'X-Company-ID' => $this->companyTestId,
                 'Idempotency-Key' => (string) Str::uuid(),

@@ -5,7 +5,7 @@ return [
     'service_name' => 'billing-service',
     'permission_prefix' => 'billing',
     'auth_url' => env('AUTH_SERVICE_V2_URL'),
-    'session_cookie' => 'vicartech-auth-session',
+    'session_cookie' => env('AUTH_SESSION_COOKIE_NAME', 'vicartech-auth-session'),
     'ca_certificate_file' => env('AUTH_V2_CA_CERTIFICATE_FILE'),
     'client_certificate_file' => env('AUTH_V2_CLIENT_CERTIFICATE_FILE'),
     'client_key_file' => env('AUTH_V2_CLIENT_KEY_FILE'),
