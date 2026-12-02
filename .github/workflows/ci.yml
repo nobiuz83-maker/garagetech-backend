@@ -87,6 +87,9 @@ jobs:
             infrastructure/production-lite/scripts/garagetech-test-release.sh
           grep -A2 -F 'install -o root -g garagetech-deploy -m 0750 \' \
             infrastructure/production-lite/scripts/garagetech-test-release.sh | grep -Fq 'garagetech-test-ssh-gateway.sh'
+          grep -Fq 'TEST_MACHINE_ID_SHA256=' infrastructure/production-lite/scripts/garagetech-test-release.sh
+          grep -Fq 'TEST_INSTANCE_OCID=' infrastructure/production-lite/scripts/garagetech-test-release.sh
+          grep -Fq 'identity)' infrastructure/production-lite/scripts/garagetech-test-ssh-gateway.sh
           grep -Fq 'React index, JavaScript/CSS assets, and /clients SPA route returned HTTP 200.' \
             infrastructure/production-lite/scripts/garagetech-test-release.sh
 
