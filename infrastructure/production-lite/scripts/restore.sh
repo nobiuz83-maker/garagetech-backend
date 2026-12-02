@@ -6,7 +6,7 @@ encrypted_backup="${1:-}"
 confirmation="${2:-}"
 mysql_defaults_file="${MYSQL_DEFAULTS_FILE:-/etc/vicartech/mariadb-backup.cnf}"
 age_identity_file="${AGE_IDENTITY_FILE:-/etc/vicartech/backup-age-identity.txt}"
-private_storage_root="${PRIVATE_STORAGE_ROOT:-/srv/vicartech/shared/private-storage}"
+private_storage_root="${PRIVATE_STORAGE_ROOT:-/srv/vicartech/shared/storage}"
 [[ "$confirmation" == "--confirm-empty-target" ]] || {
   echo "Restore requires: $0 BACKUP.tar.gz.age --confirm-empty-target" >&2
   exit 2

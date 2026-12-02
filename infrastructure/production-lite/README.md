@@ -45,7 +45,7 @@ These planning ranges total roughly 800–1,450 MiB and can exceed physical RAM.
 
 The optional `appointments-notifications.env.example` keeps email/SMS disabled until a private provider configuration is supplied. Notifications are queued in the Appointments database and handled by one worker; the scheduler dispatches due notifications each minute.
 
-Use `scripts/backup.sh` with a root-only MariaDB client configuration, an age recipient file stored outside Git, and persistent private storage at `/srv/vicartech/shared/private-storage/{appointments,billing}`. Keep encrypted backups off-host. `scripts/restore.sh` refuses populated databases or document directories and requires the explicit `--confirm-empty-target` argument. Test backups regularly by restoring to isolated schemas and empty storage directories on a separate host.
+Use `scripts/backup.sh` with a root-only MariaDB client configuration, an age recipient file stored outside Git, private configuration under `/etc/vicartech`, and persistent Laravel storage at `/srv/vicartech/shared/storage/{appointments,billing}`. Keep encrypted backups off-host. `scripts/restore.sh` refuses populated databases or document directories and requires the explicit `--confirm-empty-target` argument. Test backups regularly by restoring to isolated schemas and empty storage directories on a separate host.
 
 `systemd/vicartech-monitor.service` records free memory, swap, disk, and load to the journal. Review with `journalctl -u vicartech-monitor` and `systemd-cgtop`. Configure log rotation and alerting outside this starter profile.
 
