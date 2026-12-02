@@ -6,7 +6,7 @@
   },
   "servers": [
     {
-      "url": "https://api.example.invalid/api/internal/v2",
+      "url": "https://{service}:8443/api/internal/v2",
       "variables": {
         "service": {
           "default": "auth-service",
@@ -213,7 +213,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://auth-service:8443/api/internal/v2"
           }
         ]
       },
@@ -375,7 +375,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://auth-service:8443/api/internal/v2"
           }
         ]
       }
@@ -554,7 +554,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://clients-service:8443/api/internal/v2"
           }
         ]
       }
@@ -730,7 +730,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://appointments-service:8443/api/internal/v2"
           }
         ]
       }
@@ -905,7 +905,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://interventions-service:8443/api/internal/v2"
           }
         ]
       }
@@ -1083,7 +1083,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://billing-service:8443/api/internal/v2"
           }
         ]
       }
@@ -1249,7 +1249,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://clients-service:8443/api/internal/v2"
           }
         ]
       }
@@ -1421,7 +1421,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://inventory-service:8443/api/internal/v2"
           }
         ]
       }
@@ -1625,7 +1625,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://inventory-service:8443/api/internal/v2"
           }
         ]
       }
@@ -1829,7 +1829,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://inventory-service:8443/api/internal/v2"
           }
         ]
       }
@@ -1992,7 +1992,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://accounting-service:8443/api/internal/v2"
           }
         ]
       }
@@ -2158,7 +2158,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://interventions-service:8443/api/internal/v2"
           }
         ]
       }
@@ -2329,7 +2329,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://accounting-service:8443/api/internal/v2"
           }
         ],
         "x-accepted-event-types": [
@@ -2501,7 +2501,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://interventions-service:8443/api/internal/v2"
           }
         ]
       }
@@ -2666,7 +2666,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://billing-service:8443/api/internal/v2"
           }
         ]
       }
@@ -2836,7 +2836,7 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://billing-service:8443/api/internal/v2"
           }
         ],
         "x-accepted-event-types": [
@@ -3007,22 +3007,22 @@
         ],
         "servers": [
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://clients-service:8443/api/internal/v2"
           },
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://appointments-service:8443/api/internal/v2"
           },
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://interventions-service:8443/api/internal/v2"
           },
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://inventory-service:8443/api/internal/v2"
           },
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://billing-service:8443/api/internal/v2"
           },
           {
-            "url": "https://api.example.invalid/api/internal/v2"
+            "url": "https://accounting-service:8443/api/internal/v2"
           }
         ],
         "x-accepted-event-types": [

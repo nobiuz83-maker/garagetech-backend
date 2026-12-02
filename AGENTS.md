@@ -516,6 +516,17 @@ Après chaque correction, modification ou ajout ViCarTech, terminer les étapes 
 
 Chaque compte rendu final doit préciser : correction effectuée, tests réussis, compilation réussie, déploiement Docker effectué, fonctionnalité vérifiée dans l’application déployée et préservation des données existantes, chacun avec OUI/NON et la raison en cas de NON.
 
+## 19. DÉPÔTS OFFICIELS ET GIT FLOW — RÈGLE PERMANENTE
+
+- Les seuls dépôts permanents de développement ViCarTech sont `~/Projects/garagetech-backend` et `~/Projects/garagetech-frontend`. Toujours vérifier `pwd`, `git status` et `git branch --show-current` avant de modifier un fichier.
+- Ne pas créer de copie permanente du backend ou du frontend. Pour un travail isolé, utiliser un worktree temporaire basé sur `origin/develop`, avec une branche `feature_xxx` ou `fix_xxx`; le retirer après validation et conserver uniquement les commits nécessaires.
+- Ne jamais développer directement dans `develop`, `test`, `release` ou `main`. Publier les changements par pull request avec les vérifications CI exigées par la protection de branche.
+- Ne pas intégrer aveuglément des historiques Git indépendants, supprimer des fichiers distants ou écraser des modifications locales. Examiner chaque différence et préserver les fichiers non suivis de l’utilisateur.
+- Ne jamais déployer une version qui n’est pas commitée et poussée sur la branche GitHub attendue. Tout déploiement PRODUCTION exige une autorisation explicite distincte.
+- Conserver les paramètres de HOME, OFFICE, TEST et PRODUCTION séparés dans les fichiers d’exemple et les configurations versionnées. Garder les secrets, certificats privés, sauvegardes, bases et données clients hors Git.
+- Ne supprimer aucune donnée existante. Nettoyer les seuls fichiers temporaires créés par le travail après validation; ne pas employer `git clean`, `git reset --hard` ni un push forcé.
+- Corriger les chemins et dépendances vers les deux dépôts officiels au lieu de recréer une ancienne arborescence pour faire fonctionner un script.
+
 ## 18. STRATÉGIE OBLIGATOIRE — BRANCHES ET LIVRAISONS VICARTECH
 
 Avant toute tâche, vérifier `git status --short --branch`, la branche courante, les remotes et les commits non poussés dans chaque dépôt concerné. Préserver les modifications existantes; ne jamais utiliser `git reset --hard`, `git clean` ou un force-push.
