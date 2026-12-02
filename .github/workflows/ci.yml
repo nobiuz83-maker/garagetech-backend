@@ -81,6 +81,8 @@ jobs:
           done
           grep -Fq 'FRONTEND_ARTIFACT=ok' .github/workflows/deploy-test.yml
           grep -Fq 'FRONTEND_HEALTH=ok' .github/workflows/deploy-test.yml
+          grep -Fq 'ROLLBACK_VALIDATION=passed' infrastructure/production-lite/scripts/garagetech-test-release.sh
+          grep -Fq 'AUTOMATIC_ROLLBACK_FAILED=1' infrastructure/production-lite/scripts/garagetech-test-release.sh
           grep -Fq 'React index, JavaScript/CSS assets, and /clients SPA route returned HTTP 200.' \
             infrastructure/production-lite/scripts/garagetech-test-release.sh
 
