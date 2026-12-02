@@ -1,0 +1,397 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+release_root="/srv/vicartech/releases"
+application_root="/srv/vicartech"
+deployment_root="$application_root/deployments"
+incoming_root="/var/lib/garagetech-test-deploy/incoming"
+service_names=(auth clients appointments interventions inventory billing accounting)
+operation="${1:-}"
+temporary_directory=""
+staging_directory=""
+configuration_snapshot=""
+previous_release=""
+release_link_switched=false
+deployment_succeeded=false
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+switch_current_release() {
+  local release_directory="$1"
+  local service_name
+  local service_link
+  local temporary_link
+
+  for service_name in "${service_names[@]}"; do
+    service_link="$application_root/apps/$service_name"
+    temporary_link="$application_root/apps/.$service_name.$$.next"
+    ln -s "$release_directory/services/${service_name}-service" "$temporary_link"
+    mv -Tf "$temporary_link" "$service_link"
+  done
+  temporary_link="$application_root/.current.$$.next"
+  ln -s "$release_directory" "$temporary_link"
+  mv -Tf "$temporary_link" "$application_root/current"
+}
+
+check_gateway_health() {
+  local gateway_url="https://vicartech-test.localhost:9443"
+  local tls_options=(--cacert /etc/vicartech/tls/ca.crt --resolve vicartech-test.localhost:9443:127.0.0.1)
+
+  curl --fail --silent --show-error "${tls_options[@]}" "$gateway_url/gateway-health" >/dev/null
+  for service_name in "${service_names[@]}"; do
+    curl --fail --silent --show-error "${tls_options[@]}" \
+      "$gateway_url/gateway-health/services/$service_name" >/dev/null
+  done
+}
+
+write_release_manifest() {
+  local release_sha="$1"
+  local previous_sha="$2"
+  local backup_archive="$3"
+  local temporary_manifest="$deployment_root/.current.$$.json"
+
+  install -d -o root -g root -m 0750 "$deployment_root"
+  python3 - "$temporary_manifest" "$release_sha" "$previous_sha" "$backup_archive" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime, timezone
+
+manifest = {
+    "backendCommit": sys.argv[2],
+    "previousBackendCommit": sys.argv[3] or None,
+    "backupArchive": sys.argv[4],
+    "deployedAt": datetime.now(timezone.utc).isoformat(),
+    "environment": "test",
+}
+manifest_path = pathlib.Path(sys.argv[1])
+manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+manifest_path.chmod(0o640)
+PY
+  chown root:root "$temporary_manifest"
+  mv -Tf "$temporary_manifest" "$deployment_root/current.json"
+}
+
+set_auth_session_cookie_name() {
+  local environment_file="$1"
+
+  python3 - "$environment_file" <<'PY'
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+
+environment_path = pathlib.Path(sys.argv[1])
+original_stat = environment_path.stat()
+lines = environment_path.read_text().splitlines()
+matching_lines = [index for index, line in enumerate(lines) if line.startswith("AUTH_SESSION_COOKIE_NAME=")]
+if len(matching_lines) > 1:
+    raise SystemExit(f"Duplicate AUTH_SESSION_COOKIE_NAME entries in {environment_path.name}.")
+if matching_lines:
+    lines[matching_lines[0]] = "AUTH_SESSION_COOKIE_NAME=vicartech-test-session"
+else:
+    lines.append("AUTH_SESSION_COOKIE_NAME=vicartech-test-session")
+
+file_descriptor, temporary_path = tempfile.mkstemp(dir=environment_path.parent)
+try:
+    with os.fdopen(file_descriptor, "w") as environment_file:
+        environment_file.write("\n".join(lines) + "\n")
+    os.chown(temporary_path, original_stat.st_uid, original_stat.st_gid)
+    os.chmod(temporary_path, stat.S_IMODE(original_stat.st_mode))
+    os.replace(temporary_path, environment_path)
+except BaseException:
+    pathlib.Path(temporary_path).unlink(missing_ok=True)
+    raise
+PY
+}
+
+assert_runtime_cookie_name() {
+  local service_directory="$1"
+  local service_user="$2"
+  local config_key="$3"
+  local expected_cookie_name="$4"
+  local runtime_cookie_name
+
+  runtime_cookie_name="$(runuser -u "$service_user" -- /usr/bin/php -r '
+$application = require $argv[1]."/bootstrap/app.php";
+$application->make(\Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+echo config($argv[2]);
+' "$service_directory" "$config_key")"
+  [[ "$runtime_cookie_name" == "$expected_cookie_name" ]] || fail "Effective Laravel cookie config does not match for $service_user ($config_key)."
+}
+
+validate_release_archive() {
+  local archive_file="$1"
+
+  python3 - "$archive_file" <<'PY'
+import pathlib
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "r:gz") as release_archive:
+    for member in release_archive.getmembers():
+        member_path = pathlib.PurePosixPath(member.name)
+        if member_path.is_absolute() or ".." in member_path.parts:
+            raise SystemExit("Release archive contains an unsafe path.")
+        if member.issym():
+            link_target = pathlib.PurePosixPath(member.linkname)
+            if link_target.is_absolute():
+                raise SystemExit("Release archive contains an absolute symbolic link.")
+            resolved_target = pathlib.PurePosixPath(member_path.parent, link_target)
+            normalized_parts = []
+            for part in resolved_target.parts:
+                if part == "..":
+                    if not normalized_parts:
+                        raise SystemExit("Release archive contains a symbolic link outside its root.")
+                    normalized_parts.pop()
+                elif part not in ("", "."):
+                    normalized_parts.append(part)
+        elif not (member.isfile() or member.isdir()):
+            raise SystemExit("Release archive contains an unsupported file type.")
+PY
+}
+
+restore_configuration_and_code_on_failure() {
+  local service_name
+
+  if [[ "$deployment_succeeded" == true ]]; then
+    return
+  fi
+  if [[ "$release_link_switched" == true && -n "$previous_release" ]]; then
+    switch_current_release "$previous_release" || true
+  fi
+  if [[ -n "$configuration_snapshot" && -d "$configuration_snapshot" ]]; then
+    for service_name in clients appointments interventions inventory billing accounting; do
+      if [[ -f "$configuration_snapshot/$service_name.env" ]]; then
+        cp -a "$configuration_snapshot/$service_name.env" "/etc/vicartech/services/$service_name.env" || true
+      fi
+    done
+  fi
+  if [[ "$release_link_switched" == true ]]; then
+    systemctl reload php8.3-fpm || true
+  fi
+  if [[ -n "$temporary_directory" && -d "$temporary_directory" ]]; then
+    rm -rf "$temporary_directory"
+  fi
+  if [[ -n "$staging_directory" && -d "$staging_directory" ]]; then
+    rm -rf "$staging_directory"
+  fi
+  if [[ -n "$configuration_snapshot" && -d "$configuration_snapshot" ]]; then
+    rm -rf "$configuration_snapshot"
+  fi
+}
+
+deploy_release() {
+  local release_sha="$1"
+  local archive_sha="$2"
+  local archive_file="$3"
+  local release_directory="$release_root/$release_sha"
+  local backup_output=""
+  local backup_archive=""
+  local service_name=""
+  local service_directory=""
+  local service_user=""
+  local composer_home=""
+  local pretend_output=""
+  local previous_sha=""
+
+  [[ "$release_sha" =~ ^[a-f0-9]{40}$ && "$archive_sha" =~ ^[a-f0-9]{64}$ ]] || fail "Commit SHA or archive checksum is invalid."
+  [[ "$archive_file" == "$incoming_root/$release_sha.tar.gz" && -s "$archive_file" ]] || fail "Uploaded release archive is missing or outside its restricted incoming directory."
+  [[ ! -e "$release_directory" ]] || fail "Release directories are immutable and this SHA already exists."
+  printf '%s  %s\n' "$archive_sha" "$archive_file" | sha256sum --check --status || fail "Uploaded archive checksum does not match."
+  validate_release_archive "$archive_file"
+
+  temporary_directory="$(mktemp -d /root/garagetech-test-deploy.XXXXXX)"
+  staging_directory="$release_root/.staging-$release_sha-$$"
+  mkdir -m 0755 "$staging_directory"
+  tar -xzf "$archive_file" -C "$staging_directory" --no-same-owner
+  [[ "$(cat "$staging_directory/.vicartech-release" 2>/dev/null || true)" == "$release_sha" ]] || fail "Embedded release SHA does not match the requested commit."
+  for service_name in "${service_names[@]}"; do
+    [[ -f "$staging_directory/services/$service_name-service/artisan" && \
+       -f "$staging_directory/services/$service_name-service/composer.lock" && \
+       -f "$staging_directory/services/$service_name-service/vendor/autoload.php" ]] || fail "Release source or vendor files are incomplete for $service_name."
+  done
+  [[ -f "$staging_directory/infrastructure/production-lite/scripts/backup.sh" ]] || fail "The reviewed backup script is missing."
+  configuration_snapshot="$temporary_directory/configuration"
+  install -d -m 0700 "$configuration_snapshot"
+  for service_name in clients appointments interventions inventory billing accounting; do
+    cp -a "/etc/vicartech/services/$service_name.env" "$configuration_snapshot/$service_name.env"
+  done
+  if [[ -L "$application_root/current" ]]; then
+    previous_release="$(readlink -f "$application_root/current")"
+    previous_sha="$(basename "$previous_release")"
+    for service_name in "${service_names[@]}"; do
+      expected_service_directory="$previous_release/services/${service_name}-service"
+      [[ -L "$application_root/apps/$service_name" && \
+         "$(readlink -f "$application_root/apps/$service_name")" == "$expected_service_directory" ]] || {
+        fail "Application symlink for $service_name does not match the current release."
+      }
+    done
+  elif [[ -e "$application_root/current" ]]; then
+    fail "Current release path is not a symlink; refusing to replace it."
+  else
+    fail "There is no previous release to restore automatically if health validation fails."
+  fi
+
+  backup_output="$(PRIVATE_STORAGE_ROOT=/srv/vicartech/shared/storage \
+    PRIVATE_CONFIGURATION_ROOT=/etc/vicartech \
+    ADDITIONAL_PRIVATE_CONFIGURATION_PATHS="/etc/sudoers.d/garagetech-test-deploy /var/lib/garagetech-test-deploy/.ssh/authorized_keys /usr/local/sbin/garagetech-test-release /usr/local/libexec/garagetech-test-ssh-gateway" \
+    bash "$staging_directory/infrastructure/production-lite/scripts/backup.sh")"
+  printf '%s\n' "$backup_output"
+  backup_archive="$(printf '%s\n' "$backup_output" | sed -n 's/^Encrypted local snapshot created: //p' | tail -1)"
+  [[ -n "$backup_archive" && -s "$backup_archive" ]] || fail "An encrypted TEST backup was not created before deployment."
+  if [[ -n "$previous_release" ]]; then
+    if [[ -f "$previous_release/.vicartech-release" ]]; then
+      [[ "$(cat "$previous_release/.vicartech-release")" == "$previous_sha" ]] || fail "Previous release marker does not match its directory SHA."
+    else
+      [[ "$previous_sha" =~ ^[a-f0-9]{40}$ ]] || fail "Previous release directory is not named by a full Git SHA."
+      printf '%s\n' "$previous_sha" > "$previous_release/.vicartech-release"
+    fi
+  fi
+
+  for service_name in "${service_names[@]}"; do
+    service_directory="$staging_directory/services/$service_name-service"
+    service_user="vicartech-$service_name"
+    getent passwd "$service_user" >/dev/null || fail "Service account is missing for $service_name."
+    rm -rf "$service_directory/storage"
+    ln -s "/etc/vicartech/services/$service_name.env" "$service_directory/.env"
+    ln -s "/srv/vicartech/shared/storage/$service_name/storage" "$service_directory/storage"
+    composer_home="$temporary_directory/composer-$service_name"
+    install -d -o "$service_user" -g "$service_user" -m 0700 "$composer_home"
+    chown -R "$service_user:$service_user" "$service_directory"
+    runuser -u "$service_user" -- env COMPOSER_HOME="$composer_home" composer \
+      --working-dir="$service_directory" check-platform-reqs --no-dev
+    chown -R "root:$service_user" "$service_directory"
+    find "$service_directory" -type d -exec chmod 0750 {} +
+    find "$service_directory" -type f -exec chmod 0640 {} +
+    install -d -o "$service_user" -g "$service_user" -m 0770 "$service_directory/bootstrap/cache"
+  done
+
+  for service_name in clients appointments interventions inventory billing accounting; do
+    set_auth_session_cookie_name "/etc/vicartech/services/$service_name.env"
+  done
+
+  for service_name in "${service_names[@]}"; do
+    service_directory="$staging_directory/services/$service_name-service"
+    service_user="vicartech-$service_name"
+    pretend_output="$(runuser -u "$service_user" -- /usr/bin/php "$service_directory/artisan" migrate \
+      --pretend --force --no-interaction 2>&1)" || fail "Migration preview failed for $service_name."
+    if printf '%s\n' "$pretend_output" | grep -Eiq '(^|[[:space:]])(DROP|TRUNCATE|RENAME|DELETE|UPDATE|INSERT|REPLACE)[[:space:]]|ALTER[[:space:]]+TABLE.*(DROP|RENAME|MODIFY|CHANGE)'; then
+      fail "A destructive SQL statement was found in pending migrations for $service_name."
+    fi
+    runuser -u "$service_user" -- /usr/bin/php "$service_directory/artisan" migrate --force --no-interaction
+    runuser -u "$service_user" -- /usr/bin/php "$service_directory/artisan" config:cache
+    if [[ "$service_name" == auth ]]; then
+      assert_runtime_cookie_name "$service_directory" "$service_user" session.cookie vicartech-test-session
+    else
+      assert_runtime_cookie_name "$service_directory" "$service_user" remote_auth.session_cookie vicartech-test-session
+      assert_runtime_cookie_name "$service_directory" "$service_user" company_security.session_cookie vicartech-test-session
+    fi
+  done
+
+  mv "$staging_directory" "$release_directory"
+  staging_directory=""
+  install -d -o root -g root -m 0750 "$deployment_root"
+  if [[ -n "$previous_release" ]]; then
+    printf '%s\n' "$previous_release" > "$deployment_root/previous-release.tmp"
+    mv -Tf "$deployment_root/previous-release.tmp" "$deployment_root/previous-release"
+  fi
+  release_link_switched=true
+  switch_current_release "$release_directory"
+  systemctl reload php8.3-fpm
+  check_gateway_health || fail "Gateway or one of the seven microservice health checks failed."
+  write_release_manifest "$release_sha" "$previous_sha" "$backup_archive"
+  deployment_succeeded=true
+  rm -rf "$temporary_directory"
+  temporary_directory=""
+  rm -rf "$configuration_snapshot"
+  configuration_snapshot=""
+  restore_configuration_and_code_on_failure
+  echo "Gateway and all seven microservice health endpoints returned HTTP 200."
+  echo "DEPLOYED_BACKEND_SHA=$release_sha"
+  echo "PREVIOUS_BACKEND_SHA=${previous_sha:-none}"
+  echo "ENCRYPTED_BACKUP=$backup_archive"
+}
+
+rollback_release() {
+  local release_sha="$1"
+  local release_directory="$release_root/$release_sha"
+  local old_release=""
+  local previous_backup_archive=""
+
+  [[ "$release_sha" =~ ^[a-f0-9]{40}$ ]] || fail "Rollback requires a full lowercase commit SHA."
+  [[ -d "$release_directory" && ! -L "$release_directory" ]] || fail "Rollback release is missing."
+  [[ "$(cat "$release_directory/.vicartech-release" 2>/dev/null || true)" == "$release_sha" ]] || fail "Rollback release marker is invalid."
+  if [[ -L "$application_root/current" ]]; then
+    old_release="$(readlink -f "$application_root/current")"
+  fi
+  if [[ -s "$deployment_root/current.json" ]]; then
+    previous_backup_archive="$(python3 - /srv/vicartech/deployments/current.json <<'PY'
+import json
+import pathlib
+import sys
+
+manifest = json.loads(pathlib.Path(sys.argv[1]).read_text())
+print(manifest.get("backupArchive", ""))
+PY
+)"
+  fi
+  switch_current_release "$release_directory"
+  if ! systemctl reload php8.3-fpm || ! check_gateway_health; then
+    [[ -n "$old_release" ]] && switch_current_release "$old_release"
+    systemctl reload php8.3-fpm || true
+    fail "Rollback health checks failed; the prior code release was restored. Database state was not changed."
+  fi
+  write_release_manifest "$release_sha" "$(basename "${old_release:-}")" "$previous_backup_archive"
+  echo "Gateway and all seven microservice health endpoints returned HTTP 200."
+  echo "ROLLED_BACK_BACKEND_SHA=$release_sha"
+}
+
+require_test_host() {
+  [[ "$(hostname)" == "vicartech-test" ]] || fail "Refusing deployment outside the verified Oracle TEST host."
+  [[ "$(id -u)" -eq 0 ]] || fail "The release receiver must run as root."
+  [[ -z "$(dpkg --audit)" ]] || fail "APT/dpkg is not healthy; deployment stopped."
+}
+
+trap restore_configuration_and_code_on_failure EXIT
+require_test_host
+case "$operation" in
+  deploy)
+    [[ $# -eq 4 ]] || fail "Usage: release.sh deploy SHA ARCHIVE_SHA ARCHIVE_FILE"
+    deploy_release "$2" "$3" "$4"
+    ;;
+  rollback)
+    [[ $# -eq 2 ]] || fail "Usage: release.sh rollback SHA"
+    rollback_release "$2"
+    ;;
+  health)
+    [[ $# -eq 1 ]] || fail "Usage: release.sh health"
+    check_gateway_health
+    echo "Gateway and all seven microservice health endpoints returned HTTP 200."
+    ;;
+  backup)
+    [[ $# -eq 1 ]] || fail "Usage: release.sh backup"
+    backup_archive="$(python3 - /srv/vicartech/deployments/current.json <<'PY'
+import json
+import pathlib
+import sys
+
+manifest = json.loads(pathlib.Path(sys.argv[1]).read_text())
+archive_path = pathlib.Path(manifest["backupArchive"])
+if archive_path.parent != pathlib.Path("/var/backups/vicartech") or archive_path.suffix != ".age":
+    raise SystemExit("Recorded backup path is outside the protected TEST backup directory.")
+print(archive_path)
+PY
+)"
+    [[ -s "$backup_archive" ]] || fail "Recorded encrypted backup is missing."
+    cat "$backup_archive"
+    ;;
+  *)
+    fail "Unsupported release operation."
+    ;;
+esac
