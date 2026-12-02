@@ -118,6 +118,8 @@ assert_runtime_cookie_name() {
   local runtime_cookie_name
 
   runtime_cookie_name="$(runuser -u "$service_user" -- /usr/bin/php -r '
+$autoload_path = $argv[1]."/vendor/autoload.php";
+require $autoload_path;
 $application = require $argv[1]."/bootstrap/app.php";
 $application->make(\Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 echo config($argv[2]);
