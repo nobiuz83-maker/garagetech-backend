@@ -558,3 +558,9 @@ Tout échec d’un contrôle critique après bascule rend le déploiement échou
 Les protections GitHub doivent imposer Pull Request, CI stricte et interdiction des push forcés, suppressions et contournements sur chaque branche permanente existante. Respecter `feature/fix → develop → test → release → main`; ne créer une branche d’environnement frontend qu’après avoir rendu sa release existante reproductible. Mettre à jour les documents CI/CD et rollback existants lorsque les contrôles ou procédures changent.
 
 Le compte rendu final distingue explicitement : développé, testé localement, CI, fusionné, déployé, contrôlé dans le navigateur et rollback disponible. Inclure les SHA frontend/backend observés, tests passés/ignorés/échoués et les limites constatées.
+
+## 21. VÉRIFICATION OBLIGATOIRE DE L’IDENTITÉ DES SERVEURS
+
+Avant toute modification d’un serveur, consulter le registre privé persistant de l’opérateur, situé hors des dépôts Git à `~/.ssh/garagetech-oracle-test-identity`, puis vérifier par une connexion SSH avec contrôle strict de l’hôte que le nom d’hôte et l’empreinte SHA-256 de `/etc/machine-id` correspondent au registre. Pour Oracle TEST, vérifier aussi l’adresse et l’OCID de l’instance. Ne jamais afficher ni enregistrer la valeur brute de `machine-id` dans les journaux ou les dépôts.
+
+Arrêter avant toute écriture si le registre manque, si une valeur diffère, si l’hôte SSH n’est pas épinglé ou si la cible ne correspond pas à l’environnement demandé. Un registre TEST ne donne aucune autorisation pour modifier HOME, OFFICE, RELEASE ou PRODUCTION. Après toute modification du registre privé, préserver son accès restreint à l’opérateur et ne jamais le copier dans un dépôt, un artefact CI ou un journal.
