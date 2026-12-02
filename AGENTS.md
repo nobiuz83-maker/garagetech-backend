@@ -515,3 +515,28 @@ Après chaque correction, modification ou ajout ViCarTech, terminer les étapes 
 - Si une permission, une configuration ou un outil manque, ne pas simuler l’étape. Indiquer clairement l’état de chaque étape et fournir la commande exacte nécessaire pour lever le blocage.
 
 Chaque compte rendu final doit préciser : correction effectuée, tests réussis, compilation réussie, déploiement Docker effectué, fonctionnalité vérifiée dans l’application déployée et préservation des données existantes, chacun avec OUI/NON et la raison en cas de NON.
+
+## 19. DÉPÔTS OFFICIELS ET GIT FLOW — RÈGLE PERMANENTE
+
+- Les seuls dépôts permanents de développement ViCarTech sont `~/Projects/garagetech-backend` et `~/Projects/garagetech-frontend`. Toujours vérifier `pwd`, `git status` et `git branch --show-current` avant de modifier un fichier.
+- Ne pas créer de copie permanente du backend ou du frontend. Pour un travail isolé, utiliser un worktree temporaire basé sur `origin/develop`, avec une branche `feature_xxx` ou `fix_xxx`; le retirer après validation et conserver uniquement les commits nécessaires.
+- Ne jamais développer directement dans `develop`, `test`, `release` ou `main`. Publier les changements par pull request avec les vérifications CI exigées par la protection de branche.
+- Ne pas intégrer aveuglément des historiques Git indépendants, supprimer des fichiers distants ou écraser des modifications locales. Examiner chaque différence et préserver les fichiers non suivis de l’utilisateur.
+- Ne jamais déployer une version qui n’est pas commitée et poussée sur la branche GitHub attendue. Tout déploiement PRODUCTION exige une autorisation explicite distincte.
+- Conserver les paramètres de HOME, OFFICE, TEST et PRODUCTION séparés dans les fichiers d’exemple et les configurations versionnées. Garder les secrets, certificats privés, sauvegardes, bases et données clients hors Git.
+- Ne supprimer aucune donnée existante. Nettoyer les seuls fichiers temporaires créés par le travail après validation; ne pas employer `git clean`, `git reset --hard` ni un push forcé.
+- Corriger les chemins et dépendances vers les deux dépôts officiels au lieu de recréer une ancienne arborescence pour faire fonctionner un script.
+
+## 18. STRATÉGIE OBLIGATOIRE — BRANCHES ET LIVRAISONS VICARTECH
+
+Avant toute tâche, vérifier `git status --short --branch`, la branche courante, les remotes et les commits non poussés dans chaque dépôt concerné. Préserver les modifications existantes; ne jamais utiliser `git reset --hard`, `git clean` ou un force-push.
+
+- Synchroniser `develop`, puis créer toute fonctionnalité depuis `develop` sur `feature_<description>` et toute correction sur `fix_<description>`.
+- Ne jamais développer directement sur `develop`, `test`, `release` ou `main`.
+- Pousser la branche temporaire, ouvrir une Pull Request vers `develop`, attendre la CI requise et une approbation humaine, puis résoudre les commentaires avant intégration.
+- Promouvoir uniquement par Pull Request `develop` → `test` → `release` → `main`. Chaque environnement doit utiliser un artefact immuable déjà validé dans l'environnement précédent.
+- Vérifier la version réellement déployée; un SHA de branche GitHub ne prouve pas ce qui tourne sur un serveur.
+- Déployer TEST uniquement depuis `test` après sauvegarde et contrôle de l'alias `vicartech-oracle-test`. Déployer Production uniquement depuis `release` après autorisation explicite, sauvegarde et contrôle de `vicartech-oracle`.
+- Ne jamais envoyer une worktree sale sur un serveur. Ne jamais publier des secrets ou données clients. Ne pas modifier les serveurs lorsque la demande l'interdit.
+
+État de bootstrap observé le 2026-12-02 : l'historique backend local a été réconcilié via PR #5; la branche frontend `develop` part de `main` CI-validée, mais le frontend Production contient un snapshot avec modifications locales et le frontend TEST ne référence pas de commit source. Ne pas promouvoir le frontend tant que ces sources ne sont pas rendues reproductibles. Voir `docs/development/git-workflow.md` et `docs/deployment/environments.md`.
