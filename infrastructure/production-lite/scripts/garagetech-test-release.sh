@@ -48,14 +48,79 @@ check_gateway_health() {
   done
 }
 
+validate_frontend_release() {
+  local frontend_directory="$1"
+  local index_file="$frontend_directory/index.html"
+  local asset_path
+  local javascript_asset_count=0
+
+  [[ -f "$index_file" ]] || fail "The preserved React frontend index.html is missing."
+  grep -Fq '<div id="root"></div>' "$index_file" || fail "The frontend index does not contain the React root element."
+  while IFS= read -r asset_path; do
+    [[ -n "$asset_path" ]] || continue
+    [[ "$asset_path" == /assets/* && -f "$frontend_directory$asset_path" ]] || fail "A frontend asset referenced by index.html is missing."
+    if [[ "$asset_path" == *.js ]]; then
+      javascript_asset_count=$((javascript_asset_count + 1))
+    fi
+  done < <(grep -oE '(src|href)="/assets/[^" ]+\.(js|css)"' "$index_file" | sed -E 's/^[^=]+="([^"]+)"$/\1/')
+  (( javascript_asset_count > 0 )) || fail "The frontend index does not reference a JavaScript application bundle."
+}
+
+resolve_preserved_frontend_release() {
+  local current_release="$(readlink -f "$application_root/current")"
+  local frontend_link=""
+  local prior_release_path=""
+  local frontend_source=""
+
+  if [[ -d "$current_release/frontend" ]]; then
+    frontend_link="$current_release/frontend"
+  elif [[ -f "$deployment_root/previous-release" ]]; then
+    prior_release_path="$(cat "$deployment_root/previous-release")"
+    [[ "$prior_release_path" == "$release_root/"* && -d "$prior_release_path/frontend" ]] || fail "The previously deployed React frontend cannot be found safely."
+    frontend_link="$prior_release_path/frontend"
+  else
+    fail "The previously deployed React frontend cannot be found safely."
+  fi
+
+  frontend_source="$(readlink -f "$frontend_link")"
+  [[ "$frontend_source" == "$release_root/frontend-"* && -d "$frontend_source" ]] || fail "The preserved React frontend is outside its immutable release directory."
+  validate_frontend_release "$frontend_source"
+  printf '%s\n' "$frontend_source"
+}
+
+check_frontend_health() {
+  local gateway_url="https://vicartech-test.localhost:9443"
+  local tls_options=(--cacert /etc/vicartech/tls/ca.crt --resolve vicartech-test.localhost:9443:127.0.0.1)
+  local response_directory
+  local asset_path
+  local javascript_asset_count=0
+
+  response_directory="$(mktemp -d /tmp/garagetech-test-frontend-check.XXXXXX)"
+  curl --fail --silent --show-error "${tls_options[@]}" "$gateway_url/" -o "$response_directory/index.html"
+  grep -Fq '<div id="root"></div>' "$response_directory/index.html" || fail "The Gateway did not serve the React index.html."
+  while IFS= read -r asset_path; do
+    [[ -n "$asset_path" ]] || continue
+    curl --fail --silent --show-error "${tls_options[@]}" "$gateway_url$asset_path" -o /dev/null
+    if [[ "$asset_path" == *.js ]]; then
+      javascript_asset_count=$((javascript_asset_count + 1))
+    fi
+  done < <(grep -oE '(src|href)="/assets/[^" ]+\.(js|css)"' "$response_directory/index.html" | sed -E 's/^[^=]+="([^"]+)"$/\1/')
+  (( javascript_asset_count > 0 )) || fail "The served React index does not reference a JavaScript bundle."
+  curl --fail --silent --show-error "${tls_options[@]}" "$gateway_url/clients" -o "$response_directory/clients.html"
+  cmp -s "$response_directory/index.html" "$response_directory/clients.html" || fail "The /clients SPA route did not return the React application document."
+  rm -rf "$response_directory"
+}
+
 write_release_manifest() {
   local release_sha="$1"
   local previous_sha="$2"
   local backup_archive="$3"
+  local frontend_source="$4"
   local temporary_manifest="$deployment_root/.current.$$.json"
 
   install -d -o root -g root -m 0750 "$deployment_root"
-  python3 - "$temporary_manifest" "$release_sha" "$previous_sha" "$backup_archive" <<'PY'
+  python3 - "$temporary_manifest" "$release_sha" "$previous_sha" "$backup_archive" "$frontend_source" <<'PY'
+import hashlib
 import json
 import pathlib
 import sys
@@ -65,6 +130,10 @@ manifest = {
     "backendCommit": sys.argv[2],
     "previousBackendCommit": sys.argv[3] or None,
     "backupArchive": sys.argv[4],
+    "frontendArtifact": {
+        "path": sys.argv[5],
+        "indexSha256": hashlib.sha256((pathlib.Path(sys.argv[5]) / "index.html").read_bytes()).hexdigest(),
+    },
     "deployedAt": datetime.now(timezone.utc).isoformat(),
     "environment": "test",
 }
@@ -201,6 +270,7 @@ deploy_release() {
   local composer_home=""
   local pretend_output=""
   local previous_sha=""
+  local frontend_source=""
 
   [[ "$release_sha" =~ ^[a-f0-9]{40}$ && "$archive_sha" =~ ^[a-f0-9]{64}$ ]] || fail "Commit SHA or archive checksum is invalid."
   [[ "$archive_file" == "$incoming_root/$release_sha.tar.gz" && -s "$archive_file" ]] || fail "Uploaded release archive is missing or outside its restricted incoming directory."
@@ -239,6 +309,9 @@ deploy_release() {
   else
     fail "There is no previous release to restore automatically if health validation fails."
   fi
+
+  frontend_source="$(resolve_preserved_frontend_release)"
+  ln -s "$frontend_source" "$staging_directory/frontend"
 
   backup_output="$(PRIVATE_STORAGE_ROOT=/srv/vicartech/shared/storage \
     PRIVATE_CONFIGURATION_ROOT=/etc/vicartech \
@@ -309,7 +382,18 @@ deploy_release() {
   switch_current_release "$release_directory"
   systemctl reload php8.3-fpm
   check_gateway_health || fail "Gateway or one of the seven microservice health checks failed."
-  write_release_manifest "$release_sha" "$previous_sha" "$backup_archive"
+  check_frontend_health || fail "React index, JavaScript/CSS assets, or SPA route health validation failed."
+  bash -n "$release_directory/infrastructure/production-lite/scripts/garagetech-test-release.sh"
+  bash -n "$release_directory/infrastructure/production-lite/scripts/garagetech-test-ssh-gateway.sh"
+  install -o root -g root -m 0750 \
+    "$release_directory/infrastructure/production-lite/scripts/garagetech-test-release.sh" \
+    /usr/local/sbin/.garagetech-test-release.next
+  mv -Tf /usr/local/sbin/.garagetech-test-release.next /usr/local/sbin/garagetech-test-release
+  install -o root -g root -m 0750 \
+    "$release_directory/infrastructure/production-lite/scripts/garagetech-test-ssh-gateway.sh" \
+    /usr/local/libexec/.garagetech-test-ssh-gateway.next
+  mv -Tf /usr/local/libexec/.garagetech-test-ssh-gateway.next /usr/local/libexec/garagetech-test-ssh-gateway
+  write_release_manifest "$release_sha" "$previous_sha" "$backup_archive" "$frontend_source"
   deployment_succeeded=true
   rm -rf "$temporary_directory"
   temporary_directory=""
@@ -317,6 +401,8 @@ deploy_release() {
   configuration_snapshot=""
   restore_configuration_and_code_on_failure
   echo "Gateway and all seven microservice health endpoints returned HTTP 200."
+  echo "React index, JavaScript/CSS assets, and /clients SPA route returned HTTP 200."
+  echo "FRONTEND_HEALTH=ok"
   echo "DEPLOYED_BACKEND_SHA=$release_sha"
   echo "PREVIOUS_BACKEND_SHA=${previous_sha:-none}"
   echo "ENCRYPTED_BACKUP=$backup_archive"
@@ -327,10 +413,14 @@ rollback_release() {
   local release_directory="$release_root/$release_sha"
   local old_release=""
   local previous_backup_archive=""
+  local frontend_source=""
 
   [[ "$release_sha" =~ ^[a-f0-9]{40}$ ]] || fail "Rollback requires a full lowercase commit SHA."
   [[ -d "$release_directory" && ! -L "$release_directory" ]] || fail "Rollback release is missing."
   [[ "$(cat "$release_directory/.vicartech-release" 2>/dev/null || true)" == "$release_sha" ]] || fail "Rollback release marker is invalid."
+  frontend_source="$(readlink -f "$release_directory/frontend")"
+  [[ "$frontend_source" == "$release_root/frontend-"* && -d "$frontend_source" ]] || fail "Rollback release has no valid preserved React frontend."
+  validate_frontend_release "$frontend_source"
   if [[ -L "$application_root/current" ]]; then
     old_release="$(readlink -f "$application_root/current")"
   fi
@@ -346,13 +436,15 @@ PY
 )"
   fi
   switch_current_release "$release_directory"
-  if ! systemctl reload php8.3-fpm || ! check_gateway_health; then
+  if ! systemctl reload php8.3-fpm || ! check_gateway_health || ! check_frontend_health; then
     [[ -n "$old_release" ]] && switch_current_release "$old_release"
     systemctl reload php8.3-fpm || true
     fail "Rollback health checks failed; the prior code release was restored. Database state was not changed."
   fi
-  write_release_manifest "$release_sha" "$(basename "${old_release:-}")" "$previous_backup_archive"
+  write_release_manifest "$release_sha" "$(basename "${old_release:-}")" "$previous_backup_archive" "$frontend_source"
   echo "Gateway and all seven microservice health endpoints returned HTTP 200."
+  echo "React index, JavaScript/CSS assets, and /clients SPA route returned HTTP 200."
+  echo "FRONTEND_HEALTH=ok"
   echo "ROLLED_BACK_BACKEND_SHA=$release_sha"
 }
 
@@ -376,7 +468,18 @@ case "$operation" in
   health)
     [[ $# -eq 1 ]] || fail "Usage: release.sh health"
     check_gateway_health
+    check_frontend_health
     echo "Gateway and all seven microservice health endpoints returned HTTP 200."
+    echo "React index, JavaScript/CSS assets, and /clients SPA route returned HTTP 200."
+    echo "FRONTEND_HEALTH=ok"
+    ;;
+  preflight)
+    [[ $# -eq 1 ]] || fail "Usage: release.sh preflight"
+    check_gateway_health
+    resolve_preserved_frontend_release >/dev/null
+    echo "Gateway and all seven microservice health endpoints returned HTTP 200."
+    echo "A preserved React index and its referenced JavaScript/CSS assets are available."
+    echo "FRONTEND_ARTIFACT=ok"
     ;;
   backup)
     [[ $# -eq 1 ]] || fail "Usage: release.sh backup"

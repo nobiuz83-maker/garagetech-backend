@@ -111,6 +111,24 @@ jobs:
             exit 1
           }
 
+      - name: Verify TEST services and preserved React build before deployment
+        env:
+          TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
+          TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
+          TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
+          TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          eval "$(ssh-agent -s)" >/dev/null
+          trap 'ssh-agent -k >/dev/null 2>&1 || true' EXIT
+          printf '%s\n' "$TEST_SSH_PRIVATE_KEY" | ssh-add - >/dev/null 2>&1
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$TEST_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/known_hosts"
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$TEST_SSH_USER@$TEST_SSH_HOST" preflight \
+            | tee "$RUNNER_TEMP/test-preflight-result.txt"
+          grep -Fx 'FRONTEND_ARTIFACT=ok' "$RUNNER_TEMP/test-preflight-result.txt"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node.js 24
         with:
           ref: ${{ needs.resolve-release.outputs.commit_sha }}
@@ -165,6 +183,7 @@ jobs:
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$TEST_SSH_USER@$TEST_SSH_HOST" \
             "deploy $RELEASE_SHA $archive_sha" < "$archive_file" | tee "$RUNNER_TEMP/deployment-result.txt"
           grep -Fx "DEPLOYED_BACKEND_SHA=$RELEASE_SHA" "$RUNNER_TEMP/deployment-result.txt"
+          grep -Fx 'FRONTEND_HEALTH=ok' "$RUNNER_TEMP/deployment-result.txt"
 
       - name: Retrieve the encrypted pre-deployment backup
         env:
