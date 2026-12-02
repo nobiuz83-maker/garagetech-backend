@@ -20,12 +20,26 @@ fail() {
   exit 1
 }
 
+grant_nginx_route_traversal() {
+  local release_directory="$1"
+  local service_name
+  local service_directory
+
+  command -v setfacl >/dev/null || fail "setfacl is required to let Nginx route requests into isolated service releases."
+  for service_name in "${service_names[@]}"; do
+    service_directory="$release_directory/services/${service_name}-service"
+    [[ -d "$service_directory" ]] || fail "The release directory for $service_name is missing."
+    find "$service_directory" -type d -exec setfacl -m u:www-data:--x {} +
+  done
+}
+
 switch_current_release() {
   local release_directory="$1"
   local service_name
   local service_link
   local temporary_link
 
+  grant_nginx_route_traversal "$release_directory"
   for service_name in "${service_names[@]}"; do
     service_link="$application_root/apps/$service_name"
     temporary_link="$application_root/apps/.$service_name.$$.next"
@@ -46,6 +60,20 @@ check_gateway_health() {
     curl --fail --silent --show-error "${tls_options[@]}" \
       "$gateway_url/gateway-health/services/$service_name" >/dev/null
   done
+}
+
+check_csrf_health() {
+  local gateway_url="https://vicartech-test.localhost:9443"
+  local tls_options=(--cacert /etc/vicartech/tls/ca.crt --resolve vicartech-test.localhost:9443:127.0.0.1)
+  local csrf_status
+
+  csrf_status="$(curl --silent --show-error "${tls_options[@]}" "$gateway_url/sanctum/csrf-cookie" \
+    -o /dev/null -w '%{http_code}')" || return 1
+  [[ "$csrf_status" == 204 ]] || {
+    echo "The CSRF endpoint returned HTTP $csrf_status instead of HTTP 204." >&2
+    return 1
+  }
+  echo "CSRF_HEALTH=ok"
 }
 
 validate_frontend_release() {
@@ -255,7 +283,7 @@ restore_configuration_and_code_on_failure() {
     done
   fi
   if [[ "$release_link_switched" == true ]]; then
-    if systemctl reload php8.3-fpm && check_gateway_health && check_frontend_health; then
+    if systemctl reload php8.3-fpm && check_gateway_health && check_frontend_health && check_csrf_health; then
       echo "ROLLBACK_VALIDATION=passed"
       echo "The previous backend and React frontend are responding after rollback." >&2
     else
@@ -405,6 +433,7 @@ deploy_release() {
   systemctl reload php8.3-fpm
   check_gateway_health || fail "Gateway or one of the seven microservice health checks failed."
   check_frontend_health || fail "React index, JavaScript/CSS assets, or SPA route health validation failed."
+  check_csrf_health || fail "The CSRF cookie endpoint did not return HTTP 204."
   bash -n "$release_directory/infrastructure/production-lite/scripts/garagetech-test-release.sh"
   bash -n "$release_directory/infrastructure/production-lite/scripts/garagetech-test-ssh-gateway.sh"
   install -o root -g root -m 0750 \
@@ -458,11 +487,11 @@ PY
 )"
   fi
   switch_current_release "$release_directory"
-  if ! systemctl reload php8.3-fpm || ! check_gateway_health || ! check_frontend_health; then
+  if ! systemctl reload php8.3-fpm || ! check_gateway_health || ! check_frontend_health || ! check_csrf_health; then
     if [[ -z "$old_release" ]] || ! switch_current_release "$old_release"; then
       fail "The selected rollback release failed health validation and the previous release could not be restored. Human intervention is required; database state was not changed."
     fi
-    if ! systemctl reload php8.3-fpm || ! check_gateway_health || ! check_frontend_health; then
+    if ! systemctl reload php8.3-fpm || ! check_gateway_health || ! check_frontend_health || ! check_csrf_health; then
       fail "The selected rollback release failed and the previous release also failed health validation. Human intervention is required; database state was not changed."
     fi
     echo "The selected rollback release failed health validation; the previous release was restored and verified." >&2
@@ -521,12 +550,14 @@ case "$operation" in
     [[ $# -eq 1 ]] || fail "Usage: release.sh health"
     check_gateway_health
     check_frontend_health
+    check_csrf_health
     echo "Gateway and all seven microservice health endpoints returned HTTP 200."
     echo "React index, JavaScript/CSS assets, and /clients SPA route returned HTTP 200."
     echo "FRONTEND_HEALTH=ok"
     ;;
   preflight)
     [[ $# -eq 1 ]] || fail "Usage: release.sh preflight"
+    command -v setfacl >/dev/null || fail "setfacl is required before deploying TEST releases."
     check_gateway_health
     resolve_preserved_frontend_release >/dev/null
     echo "Gateway and all seven microservice health endpoints returned HTTP 200."
