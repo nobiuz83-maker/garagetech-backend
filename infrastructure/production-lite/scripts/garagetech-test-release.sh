@@ -291,8 +291,10 @@ deploy_release() {
     if [[ "$service_name" == auth ]]; then
       assert_runtime_cookie_name "$service_directory" "$service_user" session.cookie vicartech-test-session
     else
-      assert_runtime_cookie_name "$service_directory" "$service_user" remote_auth.session_cookie vicartech-test-session
       assert_runtime_cookie_name "$service_directory" "$service_user" company_security.session_cookie vicartech-test-session
+      if [[ "$service_name" == clients || "$service_name" == appointments ]]; then
+        assert_runtime_cookie_name "$service_directory" "$service_user" remote_auth.session_cookie vicartech-test-session
+      fi
     fi
   done
 
