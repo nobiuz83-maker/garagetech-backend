@@ -70,4 +70,23 @@ Import `/tmp/vicartech-test-ca/ca.crt` as a trusted certificate authority in the
 
 Every service that validates browser sessions must set `AUTH_SESSION_COOKIE_NAME` to the Auth service's `SESSION_COOKIE` value. In this TEST profile, both values must be `vicartech-test-session`; a business service's own `SESSION_COOKIE` remains separate.
 
-No business account is provisioned. Login and authenticated workflows therefore remain unavailable until a separate, explicitly approved test-account setup. No production records were imported.
+TEST business accounts are managed outside Git. The deployment process does not create accounts, change passwords, or import production records. Confirm account status and company membership through read-only Auth database queries before browser validation.
+
+## GitHub Actions deployment prerequisites
+
+`.github/workflows/deploy-test.yml` resolves the exact commit from a successful `ViCarTech CI` push run on `test`, or validates an explicitly supplied full SHA and CI run for a manual run. Deployments share a non-cancelling concurrency group and target only the protected GitHub Environment named `test`. The workflow pins SSH host verification using the environment secret; it never uses `ssh-keyscan`.
+
+Configure the repository's GitHub Environment `test` and add these environment secrets without placing their values in GitHub variables or workflow files:
+
+- `TEST_SSH_HOST`: the TEST SSH hostname or address.
+- `TEST_SSH_USER`: `garagetech-deploy`, a locked account with a forced SSH command and no interactive shell.
+- `TEST_SSH_PRIVATE_KEY`: that account's private key.
+- `TEST_SSH_KNOWN_HOSTS`: a host key line verified independently by the operator.
+
+The runner builds a source-and-vendor archive from the exact validated SHA, streams it over SSH, and verifies the server host key. A forced-command gateway accepts only deploy, rollback, health, and encrypted-backup requests. The dedicated user can sudo only to the root-owned release receiver; it has no password, sudo group membership, port forwarding, or interactive SSH command. The receiver verifies the SHA/checksum/archive paths, requires the TEST hostname, makes an age-encrypted backup before migrations, previews SQL to reject destructive migrations, switches the seven service aliases and release pointer, reloads PHP-FPM, verifies Gateway and service health, and writes the deployed SHA manifest. Failed health validation restores the previous code links and cookie configuration; schema rollback is always separate.
+
+The receiver sets `AUTH_SESSION_COOKIE_NAME=vicartech-test-session` for `clients`, `appointments`, `interventions`, `inventory`, `billing`, and `accounting` while leaving each service's own `SESSION_COOKIE` unchanged. It caches Laravel config and verifies the effective `remote_auth.session_cookie` and `company_security.session_cookie` values for each consumer. Auth's effective `session.cookie` is verified against the same value. Deployment never removes or recreates MariaDB databases or persistent storage. A code rollback does not restore a database dump.
+
+`backup.sh` stores age-encrypted snapshots under `/var/backups/vicartech/`, containing all seven MariaDB dumps, persistent Appointments/Billing storage, and `/etc/vicartech`. The GitHub workflow retrieves the encrypted pre-deployment backup and retains it as a private workflow artifact for 90 days. The recovery identity is kept off the server and outside Git. A backup must be decrypted and restored in an isolated MariaDB instance before any production-data restore is considered.
+
+The existing TEST deployment is native PHP-FPM rather than Docker. The frontend TEST artifact is a separate static snapshot with no reproducible source commit recorded; this backend-only workflow does not claim to deploy or rebuild it. Validate login, authenticated clients/vehicles/appointments, refresh persistence, logout, and unauthenticated rejection using an approved existing TEST account after the backend is activated.

@@ -1,0 +1,237 @@
+name: Deploy validated backend to Oracle TEST
+
+on:
+  push:
+    branches: [test]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Deploy a validated TEST commit or restore a previous code release
+        required: true
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
+      commit_sha:
+        description: Full commit SHA on test (deploy) or already deployed there (rollback)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: oracle-test-backend-deployment
+  cancel-in-progress: false
+
+jobs:
+  resolve-release:
+    name: Resolve successful TEST commit
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/test') ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    outputs:
+      commit_sha: ${{ steps.release.outputs.commit_sha }}
+      operation: ${{ steps.release.outputs.operation }}
+    steps:
+      - name: Select commit and require successful TEST CI
+        id: release
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_SHA: ${{ github.sha }}
+          REQUESTED_SHA: ${{ inputs.commit_sha }}
+          REQUESTED_OPERATION: ${{ inputs.operation }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          operation=deploy
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            release_sha="$PUSH_SHA"
+            [[ "$GITHUB_REF" == refs/heads/test ]]
+          else
+            operation="$REQUESTED_OPERATION"
+            release_sha="$REQUESTED_SHA"
+            [[ "$release_sha" =~ ^[a-f0-9]{40}$ ]] || {
+              echo 'A full lowercase commit SHA is required.' >&2
+              exit 2
+            }
+            gh api "repos/$GITHUB_REPOSITORY/commits/$release_sha" --jq '.sha' | grep -Fx "$release_sha"
+            if [[ "$operation" == deploy ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/commits/$release_sha/branches-where-head" --jq '.[].name' | grep -Fx test
+            elif [[ "$operation" != rollback ]]; then
+              echo 'Unsupported TEST release operation.' >&2
+              exit 2
+            fi
+          fi
+          [[ "$release_sha" =~ ^[a-f0-9]{40}$ ]]
+          for attempt in $(seq 1 60); do
+            ci_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=test&head_sha=$release_sha" \
+              --jq '[.workflow_runs[] | select(.name == "ViCarTech CI" and .event == "push")] | length')"
+            ci_successes="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=test&head_sha=$release_sha&status=completed" \
+              --jq '[.workflow_runs[] | select(.name == "ViCarTech CI" and .event == "push" and .conclusion == "success")] | length')"
+            if [[ "$ci_successes" -gt 0 ]]; then
+              break
+            fi
+            ci_running="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=test&head_sha=$release_sha" \
+              --jq '[.workflow_runs[] | select(.name == "ViCarTech CI" and .event == "push" and .status != "completed")] | length')"
+            if [[ "$attempt" -eq 60 || ( "$ci_runs" -gt 0 && "$ci_running" -eq 0 ) ]]; then
+              echo "No successful ViCarTech CI run exists for TEST commit $release_sha." >&2
+              exit 1
+            fi
+            sleep 30
+          done
+          printf 'commit_sha=%s\n' "$release_sha" >> "$GITHUB_OUTPUT"
+          printf 'operation=%s\n' "$operation" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy exact commit to Oracle TEST
+    needs: resolve-release
+    if: needs.resolve-release.outputs.operation == 'deploy'
+    runs-on: ubuntu-24.04
+    environment: test
+    steps:
+      - name: Require protected TEST SSH secrets
+        env:
+          TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
+          TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
+          TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
+          TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for secret_name in TEST_SSH_HOST TEST_SSH_USER TEST_SSH_PRIVATE_KEY TEST_SSH_KNOWN_HOSTS; do
+            [[ -n "${!secret_name}" ]] || {
+              echo "GitHub Environment 'test' is missing $secret_name." >&2
+              exit 1
+            }
+          done
+          [[ "$TEST_SSH_USER" == garagetech-deploy ]] || {
+            echo 'TEST_SSH_USER must be the restricted garagetech-deploy account.' >&2
+            exit 1
+          }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node.js 24
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2.37.2
+        with:
+          php-version: '8.3'
+          extensions: bcmath, intl, mbstring, openssl, pdo_mysql, zip
+          coverage: none
+
+      - name: Build immutable seven-service release from the exact commit
+        env:
+          RELEASE_SHA: ${{ needs.resolve-release.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          source_root="$RUNNER_TEMP/garagetech-backend-$RELEASE_SHA"
+          install -d -m 0755 "$source_root"
+          git archive --format=tar "$RELEASE_SHA" | tar -xf - -C "$source_root"
+          for service_name in auth clients appointments interventions inventory billing accounting; do
+            service_directory="$source_root/services/$service_name-service"
+            test -f "$service_directory/.env.example"
+            cp "$service_directory/.env.example" "$service_directory/.env"
+            chmod 0600 "$service_directory/.env"
+            composer install --working-dir="$service_directory" --no-dev --prefer-dist \
+              --no-interaction --no-progress --optimize-autoloader
+            rm -f "$service_directory/.env" "$service_directory/bootstrap/cache/config.php"
+            test -f "$service_directory/vendor/autoload.php"
+          done
+          printf '%s\n' "$RELEASE_SHA" > "$source_root/.vicartech-release"
+          tar -czf "$RUNNER_TEMP/garagetech-backend-$RELEASE_SHA.tar.gz" -C "$source_root" .
+          sha256sum "$RUNNER_TEMP/garagetech-backend-$RELEASE_SHA.tar.gz" | awk '{print $1}' > "$RUNNER_TEMP/archive.sha256"
+
+      - name: Deploy through the restricted TEST receiver
+        env:
+          TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
+          TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
+          TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
+          TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+          RELEASE_SHA: ${{ needs.resolve-release.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          eval "$(ssh-agent -s)" >/dev/null
+          trap 'ssh-agent -k >/dev/null 2>&1 || true' EXIT
+          printf '%s\n' "$TEST_SSH_PRIVATE_KEY" | ssh-add - >/dev/null 2>&1
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$TEST_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/known_hosts"
+          archive_file="$RUNNER_TEMP/garagetech-backend-$RELEASE_SHA.tar.gz"
+          archive_sha="$(cat "$RUNNER_TEMP/archive.sha256")"
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$TEST_SSH_USER@$TEST_SSH_HOST" \
+            "deploy $RELEASE_SHA $archive_sha" < "$archive_file" | tee "$RUNNER_TEMP/deployment-result.txt"
+          grep -Fx "DEPLOYED_BACKEND_SHA=$RELEASE_SHA" "$RUNNER_TEMP/deployment-result.txt"
+
+      - name: Retrieve the encrypted pre-deployment backup
+        env:
+          TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
+          TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
+          TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
+          TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          eval "$(ssh-agent -s)" >/dev/null
+          trap 'ssh-agent -k >/dev/null 2>&1 || true' EXIT
+          printf '%s\n' "$TEST_SSH_PRIVATE_KEY" | ssh-add - >/dev/null 2>&1
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$TEST_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/known_hosts"
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$TEST_SSH_USER@$TEST_SSH_HOST" backup \
+            > "$RUNNER_TEMP/oracle-test-pre-deployment-backup.tar.gz.age"
+          test -s "$RUNNER_TEMP/oracle-test-pre-deployment-backup.tar.gz.age"
+          sha256sum "$RUNNER_TEMP/oracle-test-pre-deployment-backup.tar.gz.age" \
+            > "$RUNNER_TEMP/oracle-test-pre-deployment-backup.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oracle-test-backup-${{ needs.resolve-release.outputs.commit_sha }}
+          path: |
+            ${{ runner.temp }}/oracle-test-pre-deployment-backup.tar.gz.age
+            ${{ runner.temp }}/oracle-test-pre-deployment-backup.sha256
+          retention-days: 90
+          if-no-files-found: error
+
+  rollback:
+    name: Roll back TEST code release
+    needs: resolve-release
+    if: github.event_name == 'workflow_dispatch' && needs.resolve-release.outputs.operation == 'rollback'
+    runs-on: ubuntu-24.04
+    environment: test
+    steps:
+      - name: Require protected TEST SSH secrets
+        env:
+          TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
+          TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
+          TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
+          TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for secret_name in TEST_SSH_HOST TEST_SSH_USER TEST_SSH_PRIVATE_KEY TEST_SSH_KNOWN_HOSTS; do
+            [[ -n "${!secret_name}" ]] || {
+              echo "GitHub Environment 'test' is missing $secret_name." >&2
+              exit 1
+            }
+          done
+          [[ "$TEST_SSH_USER" == garagetech-deploy ]]
+
+      - name: Roll back to the selected previously deployed SHA
+        env:
+          TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
+          TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
+          TEST_SSH_PRIVATE_KEY: ${{ secrets.TEST_SSH_PRIVATE_KEY }}
+          TEST_SSH_KNOWN_HOSTS: ${{ secrets.TEST_SSH_KNOWN_HOSTS }}
+          RELEASE_SHA: ${{ needs.resolve-release.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          eval "$(ssh-agent -s)" >/dev/null
+          trap 'ssh-agent -k >/dev/null 2>&1 || true' EXIT
+          printf '%s\n' "$TEST_SSH_PRIVATE_KEY" | ssh-add - >/dev/null 2>&1
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$TEST_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/known_hosts"
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$TEST_SSH_USER@$TEST_SSH_HOST" \
+            "rollback $RELEASE_SHA"
