@@ -72,6 +72,17 @@ jobs:
         run: |
           composer validate --strict --no-check-publish
           composer check-platform-reqs --lock --no-dev
+      - name: Validate deployment scripts and workflow syntax
+        if: matrix.component == 'root'
+        run: |
+          set -euo pipefail
+          for deployment_script in infrastructure/production-lite/scripts/*.sh; do
+            bash -n "$deployment_script"
+          done
+          grep -Fq 'FRONTEND_ARTIFACT=ok' .github/workflows/deploy-test.yml
+          grep -Fq 'FRONTEND_HEALTH=ok' .github/workflows/deploy-test.yml
+          grep -Fq 'React index, JavaScript/CSS assets, and /clients SPA route returned HTTP 200.' \
+            infrastructure/production-lite/scripts/garagetech-test-release.sh
 
   laravel-tests:
     name: Laravel tests (${{ matrix.component }})

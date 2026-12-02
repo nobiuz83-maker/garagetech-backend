@@ -1,20 +1,23 @@
 # Deployment rollback
 
-## Before deployment
+## Mandatory pre-deployment checks
 
-1. Verify the target alias and host identity (`vicartech-test` or `vicartech-amd-vnic`) and confirm the expected environment.
-2. Verify the release manifest, source commit, artifact digest, CI, TEST acceptance, and explicit Production approval where applicable.
-3. Create and verify an encrypted backup of databases and required configuration. Record its path and checksum. Preserve current releases and the current symlink target.
-4. Review migrations. Prefer additive, forward-compatible changes. Never run destructive schema/data commands as rollback.
+1. Verify the environment alias and identity (`vicartech-oracle-test` or `vicartech-oracle`), exact hostname and the operator's private machine identity record.
+2. Record the active backend SHA, frontend artifact path/digest, current HTTP result and release symlink targets.
+3. Confirm successful CI for the exact commit and inspect skipped jobs against their event/branch conditions.
+4. Create and verify the encrypted backup of all seven databases and required private configuration. Record only its path and checksum; keep keys and data outside Git and logs.
+5. Review migration previews and ensure the release has a tested application rollback. Stop before mutation if any required check fails.
 
-## Application rollback
+## Critical post-deployment checks
 
-For native deployments, retain versioned release directories and switch the `current` symlink atomically to the last verified release. Restore the matching frontend/backend artifact pair and private environment links, validate Nginx/PHP-FPM configuration, reload only after syntax checks, then run health and authenticated API checks. The PRODUCTION-LITE `switch-release.sh` is an operator tool; review the target and manifest before use.
+For TEST, verify HTTPS certificate validation, Nginx/Gateway, all seven microservices, database connectivity, effective cookie names, the deployed backend SHA, and the real React `index.html`, every referenced JS/CSS asset and a direct SPA route such as `/clients`. Run the available isolated Playwright flow when its test account and tooling are present. A green API health endpoint alone does not validate the application.
 
-For Docker Production, use the existing `infrastructure/production/rollback.sh` only with verified immutable image digests and its documented backup/health checks. Do not remove volumes or run `docker compose down -v`.
+A critical smoke failure means the deployment failed. The release receiver restores the previous backend aliases, frontend link and cookie configuration, reloads the relevant runtime, then checks the prior release. Keep the failure logs and the encrypted backup. Verify rollback success from HTTP results and the deployment manifest; do not infer it from a successful rollback command alone.
+
+For native deployments, preserve each immutable release directory and switch the `current` symlink only after staging succeeds. Validate Nginx/PHP-FPM configuration before reload. For Docker, restart only the affected services and preserve every named volume. Never use `docker compose down -v`.
 
 ## Database rollback
 
-Do not restore over a populated database blindly. Prefer a forward fix for additive migrations. A data restore requires a verified backup, an isolated target or explicit operator-approved recovery plan, and preservation of the pre-restore state. Never use `migrate:fresh`, `db:wipe`, `TRUNCATE`, or broad deletes on existing customer data.
+Application rollback does not restore a database. Prefer additive, backward-compatible migrations and a forward fix. Never automatically restore a database or reverse a migration that could remove recent transactions. A data restore requires a separately reviewed recovery plan, a verified encrypted backup, an isolated target where possible, and preservation of the pre-restore state. Never run `migrate:fresh`, `db:wipe`, `TRUNCATE`, or broad deletes against existing data.
 
-After rollback, verify login, `/api/user`, `/api/v1/clients`, all required modules, tenant isolation, security checks, and logs. Record the deployed digest, rollback reason, backup checksum, and results in the release manifest.
+If an application rollback cannot be shown safe or its verification fails, stop further deployment and request human intervention. After successful recovery, record both application artifact identities, the rollback reason, backup checksum, smoke results and any unvalidated browser behavior.

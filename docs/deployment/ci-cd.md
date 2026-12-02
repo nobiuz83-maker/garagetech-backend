@@ -1,27 +1,31 @@
 # CI/CD controls
 
-## Required validation
+## Required pull request validation
 
-Frontend CI must run reproducible dependency installation, TypeScript (`npm run build` includes `tsc -b`), Vitest, ESLint, and a production build for pull requests into each permanent branch and topic branch pushes.
+Backend `.github/workflows/ci.yml` validates eight Composer manifests, eight isolated Laravel suites and Gitleaks on changes. Security and MariaDB migration/integration suites run for destination branches `test`, `release` and `main`; PRODUCTION-LITE artifact validation runs for `release` and `main`. Tag-only version validation and destination-conditional suites may be skipped for other event/branch types. A skipped job is not evidence that its test ran; inspect the job condition and destination before accepting the run.
 
-Backend CI must run Composer validation and isolated Laravel suites for the root application and all seven services, plus Gitleaks. TEST promotions add MariaDB integration/migration and security suites. Release/main promotions add native PRODUCTION-LITE and artifact validation. Record skipped conditional jobs; a green job is not proof that a skipped test ran.
+The TEST destination requires the Composer, Laravel, security and MariaDB jobs listed by GitHub branch protection. CI must finish successfully before promotion. Never disable a required check to unblock a merge.
 
-## Deployment boundaries
+## Oracle TEST deployment
 
-- CI validates code and publishes immutable artifacts; it does not deploy Production.
-- TEST deployment must be initiated only from `test`, verify `vicartech-test`, back up first, deploy an already-tested immutable artifact, and run functional checks with rollback on failure.
-- Production deployment must be initiated from `release`, require an explicit human approval/environment gate, verify `vicartech-oracle`, and use the same artifact digest that passed TEST.
-- Backend image publication is a manually confirmed `workflow_dispatch` on `release` (`publish_images=yes`). Backend Production deployment is a separate manually confirmed `workflow_dispatch` on `release` (`deploy_production=yes`) and uses the `production` environment. Neither workflow runs on `main` or deploys automatically from a push.
-- Frontend `build-images.yml` publishes an immutable ARM64 image after successful CI on `release`; this is an image publication, not a server deployment. The same SHA-tagged image is supplied to the backend Production workflow after TEST acceptance.
+`.github/workflows/deploy-test.yml` runs only for a push to `test` or an explicit `workflow_dispatch`. A dispatch must select a full SHA that belongs to `test` and has successful TEST CI. The non-cancelling concurrency group prevents overlapping changes. The `test` GitHub Environment supplies the restricted SSH key and independently verified known-hosts entry.
 
-## Current workflow gaps
+Before sending a release, the workflow calls the restricted receiver's read-only `preflight`. It verifies the TEST Gateway and all seven services and validates the preserved immutable React artifact. The root receiver creates the encrypted pre-deployment snapshot before migrations, rejects destructive SQL previews, stages the exact backend SHA, preserves the existing frontend release link, and validates the effective authentication cookie configuration.
 
-Backend CI already covers eight Composer manifests and eight Laravel suites; security and MariaDB suites are conditional on promotion targets. The native deployment artifact validation is conditional on `release`/`main`. There is no automated Oracle TEST deploy workflow yet.
+The deployment is successful only after the Gateway and seven service health endpoints pass, `GET /` returns the real React document, its referenced JavaScript and CSS assets are served, and `/clients` returns the same SPA document for direct navigation and refresh. The receiver records the backend SHA and frontend artifact path/index checksum in `/srv/vicartech/deployments/current.json`. A smoke-test failure returns a failed workflow and restores the previous code links and cookie configuration. Database and persistent storage rollback is never automatic.
 
-Frontend CI now runs on PRs to the permanent branches and pushes to those branches plus underscore-named `feature_*` and `fix_*` topic branches. Frontend CI does not currently upload a standalone build artifact; GHCR publication runs after successful `release` CI. No workflow deploys the frontend to TEST.
+After successful checks, the receiver updates its root-owned command scripts from the exact validated release so a later deployment uses the same tested implementation. The SSH account remains forced-command-only and can invoke only the approved receiver operations.
 
-Before adding deploy workflows, configure GitHub Environments and scoped TEST/Production secrets, pin all third-party actions to reviewed immutable SHAs, verify SSH host keys, create backups, use artifacts addressed by digest, and implement post-deploy health checks plus rollback. Never print secrets or rely on mutable tags for a release.
+The automated frontend check confirms HTTP behavior and asset availability. It does not prove that Firefox or Chromium executed the React bundle without runtime errors; run the available isolated Playwright scenario or perform the requested browser acceptance before declaring that behavior validated. Do not substitute a synthetic HTML page or a health endpoint for the real React build.
 
-The backend workflow declares `environment: production`, but GitHub currently returns 404 for a configured `production` Environment. Until a reviewer-protected Environment and its scoped secrets are configured, the existing `deploy_production=yes` dispatch input and required human pull-request approval are the only configured human gates. Do not treat the YAML declaration alone as an environment approval rule.
+## Branch protections observed on 2026-12-02
 
-Both repositories currently have one collaborator. All four backend permanent branches and frontend `main`/`develop` require one PR approval. The PR author cannot approve their own GitHub PR, so merge is intentionally blocked until an independent authorized reviewer is added. Do not remove the approval rule to work around this limitation.
+GitHub API inspection confirmed that all four backend permanent branches (`develop`, `test`, `release`, `main`) require pull requests and strict CI, enforce the rules for administrators, disallow force pushes and deletions, and require zero independent approvals. Frontend `develop` and `main` have the same settings. Frontend `test` and `release` do not exist; keep promotion blocked until their deployed source/artifact baseline is reproducible.
+
+Recheck GitHub settings when repository rules change. Required checks must match the CI job names for each destination, and bypass actors must remain empty. Never weaken branch protection to work around a failing or missing check.
+
+## Current incident status
+
+The backend fix that preserves the existing frontend artifact and adds the React HTTP smoke checks is merged into backend `test` at `d9d012997812e028c0420efec2b858eaac063be4`. The automatic run stopped safely at preflight because Oracle TEST's installed forced-command gateway does not yet accept the new `preflight` operation. No new release was activated by that run. The live frontend remains HTTP 404 until the current receiver is updated from the validated TEST commit and the workflow is rerun successfully. Production was not changed.
+
+The frontend is a separately retained static artifact. Do not build a new TEST/Production frontend from the current GitHub frontend branch until the deployed baseline has a reproducible source commit and compatible configuration. Backend and frontend SHA values must be recorded independently.
