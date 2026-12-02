@@ -411,7 +411,7 @@ deploy_release() {
     "$release_directory/infrastructure/production-lite/scripts/garagetech-test-release.sh" \
     /usr/local/sbin/.garagetech-test-release.next
   mv -Tf /usr/local/sbin/.garagetech-test-release.next /usr/local/sbin/garagetech-test-release
-  install -o root -g root -m 0755 \
+  install -o root -g garagetech-deploy -m 0750 \
     "$release_directory/infrastructure/production-lite/scripts/garagetech-test-ssh-gateway.sh" \
     /usr/local/libexec/.garagetech-test-ssh-gateway.next
   mv -Tf /usr/local/libexec/.garagetech-test-ssh-gateway.next /usr/local/libexec/garagetech-test-ssh-gateway
@@ -482,9 +482,33 @@ require_test_host() {
   [[ -z "$(dpkg --audit)" ]] || fail "APT/dpkg is not healthy; deployment stopped."
 }
 
+report_test_host_identity() {
+  local machine_id_sha256
+  local private_ipv4
+  local instance_ocid
+
+  machine_id_sha256="$(sha256sum /etc/machine-id | awk '{print $1}')"
+  private_ipv4="$(hostname -I | awk '{print $1}')"
+  instance_ocid="$(curl --fail --silent --show-error --max-time 3 \
+    -H 'Authorization: Bearer Oracle' http://169.254.169.254/opc/v2/instance/ \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id", ""))')"
+  [[ -n "$machine_id_sha256" && -n "$private_ipv4" && -n "$instance_ocid" ]] || {
+    fail "The Oracle TEST host identity could not be verified."
+  }
+
+  printf 'TEST_HOSTNAME=%s\n' "$(hostname)"
+  printf 'TEST_MACHINE_ID_SHA256=%s\n' "$machine_id_sha256"
+  printf 'TEST_PRIVATE_IPV4=%s\n' "$private_ipv4"
+  printf 'TEST_INSTANCE_OCID=%s\n' "$instance_ocid"
+}
+
 trap restore_configuration_and_code_on_failure EXIT
 require_test_host
 case "$operation" in
+  identity)
+    [[ $# -eq 1 ]] || fail "Usage: release.sh identity"
+    report_test_host_identity
+    ;;
   deploy)
     [[ $# -eq 4 ]] || fail "Usage: release.sh deploy SHA ARCHIVE_SHA ARCHIVE_FILE"
     deploy_release "$2" "$3" "$4"
