@@ -84,6 +84,11 @@ jobs:
           grep -Fq 'actions/workflows/ci.yml/runs' .github/workflows/deploy-test.yml
           grep -Fq 'TEST_IDENTITY_CHECK=passed' .github/workflows/deploy-test.yml
           grep -Fq 'TEST_EXPECTED_MACHINE_ID_SHA256' .github/workflows/deploy-test.yml
+          grep -Fq 'grant_nginx_route_traversal "$release_directory"' infrastructure/production-lite/scripts/garagetech-test-release.sh
+          grep -Fq 'setfacl -m u:www-data:--x' infrastructure/production-lite/scripts/garagetech-test-release.sh
+          grep -Fq 'CSRF_HEALTH=ok' infrastructure/production-lite/scripts/garagetech-test-release.sh
+          grep -Fq 'check_csrf_health || fail' infrastructure/production-lite/scripts/garagetech-test-release.sh
+          grep -Fq "grep -Fx 'CSRF_HEALTH=ok' \"\$RUNNER_TEMP/deployment-result.txt\"" .github/workflows/deploy-test.yml
           grep -Fq 'ROLLBACK_VALIDATION=passed' infrastructure/production-lite/scripts/garagetech-test-release.sh
           grep -Fq 'AUTOMATIC_ROLLBACK_FAILED=1' infrastructure/production-lite/scripts/garagetech-test-release.sh
           grep -A2 -Fq 'install -o root -g garagetech-deploy -m 0750 \' \
