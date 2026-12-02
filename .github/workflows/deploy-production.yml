@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main' && inputs.deploy_production == 'yes'
+    if: github.ref == 'refs/heads/release' && inputs.deploy_production == 'yes'
     runs-on: ubuntu-latest
     environment: production
     steps:
