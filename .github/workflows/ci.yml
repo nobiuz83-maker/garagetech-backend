@@ -11,6 +11,8 @@ on:
       - main
       - 'feature/**'
       - 'fix/**'
+      - 'feature_*'
+      - 'fix_*'
       - 'hotfix/**'
     tags:
       - 'v*'

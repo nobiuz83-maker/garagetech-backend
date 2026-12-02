@@ -74,6 +74,17 @@ class ClientApiTest extends TestCase
         $this->getJson('/api/v1/clients/'.$response->json('data.id'))->assertOk();
     }
 
+    public function test_authentication_uses_the_configured_auth_service_cookie_name(): void
+    {
+        config()->set('company_security.session_cookie', 'vicartech-test-session');
+        $this->withUnencryptedCookie('vicartech-test-session', 'test-session-value');
+        $this->fakeCompanyIdentity();
+
+        $this->getJson('/api/v1/clients')->assertOk();
+
+        Http::assertSent(fn (OutgoingRequest $request): bool => $request->hasHeader('Cookie', 'vicartech-test-session=test-session-value'));
+    }
+
     public function test_foreign_ownership_is_denied_for_read_update_and_archive(): void
     {
         $created = $this->postJson('/api/v1/clients', $this->input())->assertCreated();

@@ -1,12 +1,12 @@
 # PRODUCTION-LITE (native PHP-FPM)
 
-This is a separate deployment profile for the small AMD64 Ubuntu host. It does not replace or alter `infrastructure/production/` (Docker) or OFFICE. No installer here connects to, migrates, or changes a server automatically.
+This is a separate deployment profile for the small AMD64 Ubuntu host. It does not replace or alter `infrastructure/production/` (Docker) or OFFICE. Scripts do not connect to a remote host; database changes occur only when an operator runs the local script with its explicit `--apply` flag.
 
 ## Scope and limits
 
-The profile assumes Ubuntu 24.04, PHP 8.3 FPM, Nginx, MariaDB 10.11, 952 MiB RAM, 2 GiB swap, and a React build copied to a static directory. Keep the seven Laravel services separate, each with its own database, `APP_KEY`, storage path, and PHP-FPM pool. They initially share the restricted MariaDB account `vicartech`; apply schema migrations manually one service at a time after a verified backup.
+The profile assumes Ubuntu 24.04, PHP 8.3 FPM, Nginx, MariaDB 10.11, 952 MiB RAM, 2 GiB swap, and a React build copied to a static directory. Keep the seven Laravel services separate, each with its own database, MariaDB account, `APP_KEY`, storage path, and PHP-FPM pool. Apply schema migrations manually one service at a time after a verified backup.
 
-All seven FPM pools are `ondemand`, with `pm.max_children=1`; therefore no more than seven web PHP workers run at once. Run each pool as a distinct unprivileged Unix user (`vicartech-auth`, `vicartech-clients`, and so on), with access only to its own release, environment, TLS client identity, and HMAC key copies. Nginx gets access to FPM sockets through their `www-data` group. Queue and scheduler work use the Appointments account in separate low-concurrency systemd services. This is a concurrency ceiling, not a RAM guarantee. Measure with real traffic and `systemd-cgtop` before accepting customer data.
+All seven FPM pools are `ondemand`, with `pm.max_children=3`, a 10 second idle timeout, and 300 requests per child. Run each pool as a distinct unprivileged Unix user (`vicartech-auth`, `vicartech-clients`, and so on), with access only to its own environment, TLS client identity, HMAC keys, and writable storage. Nginx gets access to FPM sockets through their `www-data` group. No queue worker or scheduler is enabled during initial validation. This is a per-pool concurrency ceiling, not a RAM guarantee; the aggregate PHP-FPM systemd memory cap is 500 MiB. Measure real traffic and `systemd-cgtop` before accepting customer data.
 
 ### Estimated memory budget (not measured)
 
@@ -31,9 +31,9 @@ These planning ranges total roughly 800–1,450 MiB and can exceed physical RAM.
 
 1. Review `nginx/`, `php-fpm/`, `php/`, `systemd/`, `mariadb/`, and `scripts/` against the exact Ubuntu package layout. Set the real domain and frontend build path in a private copy of `production-lite.env.example`.
 2. Review `mariadb/low-memory.cnf.example` against the existing MariaDB workload. It proposes a local-only bind address and conservative memory values; install it only after reviewing the active configuration and measuring the database.
-3. Create seven complete private environment files at `/etc/vicartech/services/{auth,clients,appointments,interventions,inventory,billing,accounting}.env`. The directory must be root-owned mode `0711`; each file must be owned by its matching service account and mode `0600`. Base each file on its matching service `.env.example`, set production debug off, a unique generated APP_KEY, secure cookies, HTTPS URLs, and the required internal mTLS/HMAC settings. Preserve any existing OFFICE/HOME environments.
-4. Run `sudo infrastructure/production-lite/scripts/provision-shared-database.sh` on the target during deployment. It generates a 256-bit password once, stores it in `/etc/vicartech/secrets/database-password` mode 0600, creates the seven databases, provisions `vicartech`@`127.0.0.1`, and installs the same database credentials into each service environment without printing the password. It snapshots the prior private environment files before updating them. Reruns reuse the stored password and reapply the same grants.
-5. Validate the account grants with `SHOW GRANTS FOR 'vicartech'@'127.0.0.1'` using the local MariaDB administrator account. Expected grants are `USAGE` plus database-level grants for the seven schemas only. The provisioning SQL resets prior privilege grants and refuses pre-existing role or proxy grants for this reserved account name.
+3. Create seven private environment files at `/etc/vicartech/services/{auth,clients,appointments,interventions,inventory,billing,accounting}.env`. The directory must be root-owned mode `0711`; each file must be owned by its matching service account and mode `0600`. Base each file on the matching service `.env.example`, set production debug off, a unique persistent `APP_KEY`, secure session cookies where applicable, and the reviewed internal mTLS/HMAC settings. Merge only that service's database values from `/etc/vicartech/secrets/database/<service>/database.env`. Preserve any existing OFFICE/HOME environments.
+4. The Oracle phase 2 provisioner is `scripts/provision-service-databases.py`. The compatibility shell entry points `provision-shared-database.sh` and `provision-databases-reviewed.sh` both call it; there is no shared MariaDB account. Run it with `--apply` only when a schema or account is missing and after reviewing its dry-run. It never changes an existing account password, drops a schema, or removes grants. Existing accounts are validated against their private credentials and grants remain limited to each service's own schema.
+5. Validate each `SHOW GRANTS FOR '<service-account>'@'127.0.0.1'` result using the local MariaDB administrator. Expected grants are `USAGE` plus one database-level grant for that service's own schema. The provisioner refuses alternate host entries, role grants, proxy grants, unexpected global privileges, and secrets with mismatched service settings.
 6. Install one PHP-FPM pool per service and the example systemd resource drop-in, then validate with `php-fpm8.3 -t` and `nginx -t`. Check `php artisan about` and route health locally for each service.
 7. Install app code under versioned directories and symlink each service's private `.env` and persistent storage. Build React outside this server and copy only the built assets.
 8. Back up before any migration. Run each service's `php artisan migrate --force --no-interaction` explicitly and inspect its output. Then enable Nginx and systemd units manually.
@@ -53,19 +53,19 @@ Use `scripts/backup.sh` with a root-only MariaDB client configuration, an age re
 
 `services.env.example` is a checklist, not a complete env file. Copy the matching service's existing `.env.example`, then add only the values needed by that service:
 
-All seven service environments use `DB_CONNECTION=mysql`, `DB_HOST=127.0.0.1`, `DB_PORT=3306`, `DB_USERNAME=vicartech`, the same generated `DB_PASSWORD`, `DB_CHARSET=utf8mb4`, and `DB_COLLATION=utf8mb4_unicode_ci`. Only `DB_DATABASE` differs:
+Each service environment uses `DB_CONNECTION=mysql`, `DB_HOST=127.0.0.1`, `DB_PORT=3306`, its own `DB_USERNAME` and `DB_PASSWORD`, `DB_CHARSET=utf8mb4`, and `DB_COLLATION=utf8mb4_unicode_ci`:
 
-| Service | Database |
-| --- | --- |
-| Auth | `vicartech_auth` |
-| Clients | `vicartech_clients` |
-| Appointments | `vicartech_appointments` |
-| Interventions | `vicartech_interventions` |
-| Inventory | `vicartech_inventory` |
-| Billing | `vicartech_billing` |
-| Accounting | `vicartech_accounting` |
+| Service | Database | MariaDB account |
+| --- | --- | --- |
+| Auth | `auth_db` | `vicartech_auth` |
+| Clients | `vicartech_clients` | `vicartech_clients` |
+| Appointments | `vicartech_appointments` | `vicartech_appointments` |
+| Interventions | `vicartech_interventions` | `vicartech_interventions` |
+| Inventory | `vicartech_inventory` | `vicartech_inventory` |
+| Billing | `vicartech_billing` | `vicartech_billing` |
+| Accounting | `vicartech_accounting` | `vicartech_accounting` |
 
-The shared account has full database-level privileges on those seven schemas only, which permits Laravel migrations but does not isolate one service from another at the SQL layer. A later per-service-user model can be introduced by changing each environment's `DB_USERNAME`/`DB_PASSWORD` and the corresponding database grants; application business code does not need to change.
+Each account has full database-level privileges on its own schema only. Per-service credential files live under `/etc/vicartech/secrets/database/`; their passwords must never be copied to another service, a release artifact, or a repository.
 
 | Service | Internal credentials / endpoints to configure |
 | --- | --- |
@@ -77,7 +77,7 @@ The shared account has full database-level privileges on those seven schemas onl
 | Billing | Auth v2 settings; `BILLING_INTERVENTIONS_URL`, matching CA/client cert/key files, `BILLING_INVENTORY_URL`, `BILLING_TO_INVENTORY_SIGNING_KEY_FILE`, `BILLING_INVENTORY_KEY_FILE`, and `COMPANY_SECURITY_ENABLED=true` |
 | Accounting | Auth v2 URL, CA/client certificate/key, `AUTH_V2_SIGNING_KEY_FILE`, and `COMPANY_SECURITY_ENABLED=true` |
 
-Generate each HMAC key independently; configure the same key on both sides of its specific caller relationship. Do not reuse APP_KEYs, TLS identities, or HMAC keys between services. The MariaDB password is intentionally shared across these seven service environments only. The Nginx internal virtual hosts must carry forward the current Apache trust rules: Auth accepts CA-issued service clients; Clients accepts the gateway generally and Appointments only on the two existing internal reference routes; Appointments accepts the gateway. The generic internal template is gateway-only. Review the actual PHP route middleware and request-signature configuration before writing caller exceptions for any other service.
+Generate each HMAC key independently; configure the same key only on both sides of its specific caller relationship. Do not reuse APP_KEYs, TLS identities, HMAC keys, or MariaDB credentials between services. Preserve the installed route-specific Nginx mTLS caller rules and review the current `main` service middleware before adding a caller exception.
 
 ## PHP compatibility
 
