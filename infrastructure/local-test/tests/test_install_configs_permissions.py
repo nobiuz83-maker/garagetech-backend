@@ -17,6 +17,7 @@ SERVICE_NAMES = (
     "inventory",
     "billing",
     "accounting",
+    "company",
 )
 
 

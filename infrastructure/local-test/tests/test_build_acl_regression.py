@@ -31,6 +31,7 @@ SERVICE_NAMES = (
     "inventory",
     "billing",
     "accounting",
+    "company",
 )
 SERVICE_ACCOUNTS = tuple(f"vct-local-test-{name}" for name in SERVICE_NAMES)
 
