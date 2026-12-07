@@ -185,4 +185,57 @@ final class CompanyApiTest extends TestCase
             ->assertServiceUnavailable()
             ->assertJsonPath('error.code', 'AUTHENTICATION_UNAVAILABLE');
     }
+
+    public function test_legacy_company_import_is_a_dry_run_by_default_and_applies_idempotently(): void
+    {
+        $companyId = (string) Str::uuid();
+        $membershipId = (string) Str::uuid();
+        $roleId = (string) Str::uuid();
+        $grantId = (string) Str::uuid();
+        $legacyExport = [
+            'schemaVersion' => 1,
+            'companies' => [['id' => $companyId, 'display_name' => 'Garage migré', 'status' => 'active', 'authorization_version' => 3]],
+            'memberships' => [['id' => $membershipId, 'company_id' => $companyId, 'user_id' => '17', 'status' => 'active']],
+            'roles' => [['id' => $roleId, 'membership_id' => $membershipId, 'role_id' => 'owner', 'revoked_at' => null]],
+            'grants' => [['id' => $grantId, 'membership_id' => $membershipId, 'permission' => 'identity.members.manage', 'revoked_at' => null]],
+        ];
+        $exportFile = tempnam(sys_get_temp_dir(), 'vicartech-import-');
+        file_put_contents($exportFile, json_encode($legacyExport, JSON_THROW_ON_ERROR));
+
+        try {
+            $this->artisan('company:import-legacy', ['file' => $exportFile])->assertSuccessful();
+            $this->assertDatabaseCount('companies', 0);
+
+            $this->artisan('company:import-legacy', ['file' => $exportFile, '--apply' => true])->assertSuccessful();
+            $this->artisan('company:import-legacy', ['file' => $exportFile, '--apply' => true])->assertSuccessful();
+
+            $this->assertDatabaseCount('companies', 1);
+            $this->assertDatabaseHas('company_memberships', ['id' => $membershipId, 'user_id' => '17']);
+            $this->assertDatabaseHas('company_membership_roles', ['id' => $roleId, 'membership_id' => $membershipId, 'role_id' => 'owner']);
+            $this->assertDatabaseHas('company_permission_grants', ['id' => $grantId, 'permission' => 'identity.members.manage']);
+        } finally {
+            unlink($exportFile);
+        }
+    }
+
+    public function test_legacy_company_import_rejects_conflicting_target_records_without_changing_them(): void
+    {
+        $existingCompany = Company::factory()->create(['display_name' => 'Garage déjà présent']);
+        $legacyExport = [
+            'schemaVersion' => 1,
+            'companies' => [['id' => $existingCompany->id, 'display_name' => 'Garage différent', 'status' => 'active', 'authorization_version' => 1]],
+            'memberships' => [],
+            'roles' => [],
+            'grants' => [],
+        ];
+        $exportFile = tempnam(sys_get_temp_dir(), 'vicartech-import-');
+        file_put_contents($exportFile, json_encode($legacyExport, JSON_THROW_ON_ERROR));
+
+        try {
+            $this->artisan('company:import-legacy', ['file' => $exportFile, '--apply' => true])->assertFailed();
+            $this->assertDatabaseHas('companies', ['id' => $existingCompany->id, 'display_name' => 'Garage déjà présent']);
+        } finally {
+            unlink($exportFile);
+        }
+    }
 }
