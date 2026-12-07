@@ -111,7 +111,7 @@ verify_pull_request_ci() {
     --jq '[.[] | select(.headSha == "'"$expected_commit"'" and .event == "pull_request")] | .[0].databaseId // empty')" \
     || fail "Unable to find the PR CI run for #$pull_request in $repository."
   [[ -n "$run_id" ]] || fail "No pull_request CI run exists for commit $expected_commit in $repository."
-  jobs="$(runuser -u "$github_actor" -- gh run view "$run_id" --repo "$repository" --json jobs \
+  jobs="$(runuser -u "$github_actor" -- gh api "repos/$repository/actions/runs/$run_id/jobs?per_page=100" \
     --jq '.jobs[] | [.name, .conclusion] | @tsv')" \
     || fail "Unable to read CI jobs for run $run_id in $repository."
   if [[ "$repository" == "$backend_repository" ]]; then
