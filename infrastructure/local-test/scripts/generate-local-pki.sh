@@ -7,6 +7,15 @@ readonly pki_root="$configuration_root/pki"
 readonly temporary_root="$configuration_root/.pki-build.$$"
 readonly service_names=(auth clients appointments interventions inventory billing accounting company)
 readonly identity_names=(gateway auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service company-service)
+readonly existing_identity_names=(gateway auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service)
+add_company=false
+
+if [[ "${1:-}" == "--add-company" ]]; then
+  add_company=true
+elif [[ "$#" -gt 0 ]]; then
+  printf 'Usage: %s [--add-company]\n' "$0" >&2
+  exit 2
+fi
 
 fail() {
   printf 'LOCAL-TEST PKI setup stopped: %s\n' "$1" >&2
@@ -16,6 +25,127 @@ fail() {
 [[ "$(id -u)" -eq 0 ]] || fail "Run this script with sudo."
 command -v openssl >/dev/null || fail "OpenSSL is required."
 [[ -d "$configuration_root" ]] || fail "Run install-php-pools.sh first to prepare the isolated configuration root."
+
+if [[ "$add_company" == true ]]; then
+  [[ -d "$pki_root" && ! -L "$pki_root" ]] || fail "--add-company requires the existing LOCAL-TEST PKI directory."
+  [[ -s "$pki_root/ca.crt" && -s "$pki_root/ca.key" && ! -L "$pki_root/ca.crt" && ! -L "$pki_root/ca.key" ]] \
+    || fail "The existing LOCAL-TEST CA is incomplete or unsafe; no key was changed."
+  openssl x509 -in "$pki_root/ca.crt" -noout >/dev/null 2>&1 \
+    || fail "The existing LOCAL-TEST CA certificate is invalid."
+  openssl pkey -in "$pki_root/ca.key" -noout >/dev/null 2>&1 \
+    || fail "The existing LOCAL-TEST CA private key is invalid."
+  ca_certificate_fingerprint="$(openssl x509 -in "$pki_root/ca.crt" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1)"
+  ca_private_key_fingerprint="$(openssl pkey -in "$pki_root/ca.key" -pubout -outform DER | sha256sum | cut -d' ' -f1)"
+  [[ "$ca_certificate_fingerprint" == "$ca_private_key_fingerprint" ]] \
+    || fail "The existing LOCAL-TEST CA certificate and private key do not match."
+  [[ "$(stat -c '%U:%G:%a' "$pki_root/ca.key")" == root:root:600 \
+    && "$(stat -c '%U:%G:%a' "$pki_root/ca.crt")" == root:root:644 ]] \
+    || fail "The existing LOCAL-TEST CA ownership/mode needs manual review."
+  if [[ -e "$pki_root/ca.srl" || -L "$pki_root/ca.srl" ]]; then
+    [[ -f "$pki_root/ca.srl" && ! -L "$pki_root/ca.srl" \
+      && "$(stat -c '%U:%G:%a' "$pki_root/ca.srl")" == root:root:600 \
+      && "$(cat "$pki_root/ca.srl")" =~ ^[A-Fa-f0-9]+$ ]] \
+      || fail "The existing LOCAL-TEST CA serial file is unsafe; no certificate was issued."
+  fi
+
+  for identity_name in "${existing_identity_names[@]}"; do
+    identity_directory="$pki_root/$identity_name"
+    [[ -d "$identity_directory" && ! -L "$identity_directory" ]] \
+      || fail "The existing LOCAL-TEST PKI is incomplete for $identity_name; no key was changed."
+    for certificate_file in server.crt server.key client.crt client.key; do
+      [[ -s "$identity_directory/$certificate_file" && ! -L "$identity_directory/$certificate_file" ]] \
+        || fail "The existing LOCAL-TEST PKI is incomplete for $identity_name; no key was changed."
+    done
+    for certificate_file in server.crt client.crt; do
+      openssl verify -CAfile "$pki_root/ca.crt" "$identity_directory/$certificate_file" >/dev/null \
+        || fail "The existing LOCAL-TEST certificate for $identity_name does not chain to the preserved CA."
+    done
+  done
+
+  company_directory="$pki_root/company-service"
+  [[ ! -L "$company_directory" ]] || fail "Refusing to provision through a CompanyService PKI directory symlink."
+  company_file_count=0
+  for certificate_file in server.crt server.key client.crt client.key; do
+    if [[ -e "$company_directory/$certificate_file" || -L "$company_directory/$certificate_file" ]]; then
+      company_file_count=$((company_file_count + 1))
+    fi
+  done
+  if [[ "$company_file_count" -eq 4 ]]; then
+    for certificate_file in server.crt client.crt; do
+      openssl verify -CAfile "$pki_root/ca.crt" "$company_directory/$certificate_file" >/dev/null \
+        || fail "Existing CompanyService certificate does not chain to the preserved LOCAL-TEST CA."
+    done
+    [[ "$(stat -c '%U:%G:%a' "$company_directory/client.key")" == vct-local-test-company:vct-local-test-company:640 ]] \
+      || fail "Existing CompanyService client-key ownership/mode needs manual review."
+    [[ "$(stat -c '%U:%G:%a' "$company_directory/server.key")" == root:root:600 ]] \
+      || fail "Existing CompanyService server-key ownership/mode needs manual review."
+    [[ "$(stat -c '%U:%G:%a' "$company_directory/server.crt")" == root:root:644 \
+      && "$(stat -c '%U:%G:%a' "$company_directory/client.crt")" == root:root:644 \
+      && "$(stat -c '%U:%G:%a' "$company_directory")" == root:vct-local-test-company:750 ]] \
+      || fail "Existing CompanyService PKI ownership/mode needs manual review."
+    for certificate_kind in server client; do
+      certificate_fingerprint="$(openssl x509 -in "$company_directory/$certificate_kind.crt" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1)"
+      private_key_fingerprint="$(openssl pkey -in "$company_directory/$certificate_kind.key" -pubout -outform DER | sha256sum | cut -d' ' -f1)"
+      [[ "$certificate_fingerprint" == "$private_key_fingerprint" ]] \
+        || fail "Existing CompanyService $certificate_kind certificate and private key do not match."
+    done
+    printf '%s\n' 'CompanyService PKI already exists and chains to the preserved LOCAL-TEST CA; no key was changed.'
+    exit 0
+  fi
+  [[ "$company_file_count" -eq 0 ]] || fail "CompanyService PKI is partially present; preserve it and inspect it manually."
+  [[ ! -e "$company_directory" ]] || fail "The CompanyService PKI directory already exists without its complete identity; preserve it and inspect it manually."
+  getent passwd vct-local-test-company >/dev/null || fail "Create the CompanyService account before generating its certificate."
+
+  company_pki_stage=""
+  company_stage="$(mktemp -d /run/vicartech-local-test-company-pki.XXXXXX)"
+  trap 'rm -rf -- "$company_stage"; if [[ -n "$company_pki_stage" ]]; then rm -rf -- "$company_pki_stage"; fi' EXIT
+  install -d -o root -g root -m 0700 "$company_stage/company-service"
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$company_stage/company-service/server.key"
+  openssl req -new -sha256 -key "$company_stage/company-service/server.key" \
+    -subj '/CN=company-service' -out "$company_stage/company-service/server.csr"
+  cat > "$company_stage/server.ext" <<'EXTENSIONS'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:company-service,DNS:company-service.internal
+EXTENSIONS
+  openssl x509 -req -sha256 -days 825 -in "$company_stage/company-service/server.csr" \
+    -CA "$pki_root/ca.crt" -CAkey "$pki_root/ca.key" -CAcreateserial \
+    -extfile "$company_stage/server.ext" -out "$company_stage/company-service/server.crt"
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$company_stage/company-service/client.key"
+  openssl req -new -sha256 -key "$company_stage/company-service/client.key" \
+    -subj '/CN=company-service' -out "$company_stage/company-service/client.csr"
+  cat > "$company_stage/client.ext" <<'EXTENSIONS'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=clientAuth
+EXTENSIONS
+  openssl x509 -req -sha256 -days 825 -in "$company_stage/company-service/client.csr" \
+    -CA "$pki_root/ca.crt" -CAkey "$pki_root/ca.key" -CAcreateserial \
+    -extfile "$company_stage/client.ext" -out "$company_stage/company-service/client.crt"
+
+  candidate_pki_stage="$pki_root/.company-service-pki.$$"
+  [[ ! -e "$candidate_pki_stage" && ! -L "$candidate_pki_stage" ]] \
+    || fail "A CompanyService PKI staging path already exists; preserve it and inspect it manually."
+  company_pki_stage="$candidate_pki_stage"
+  install -d -o root -g vct-local-test-company -m 0750 "$company_pki_stage"
+  install -o root -g root -m 0600 "$company_stage/company-service/server.key" "$company_pki_stage/server.key"
+  install -o root -g root -m 0644 "$company_stage/company-service/server.crt" "$company_pki_stage/server.crt"
+  install -o vct-local-test-company -g vct-local-test-company -m 0640 \
+    "$company_stage/company-service/client.key" "$company_pki_stage/client.key"
+  install -o root -g root -m 0644 "$company_stage/company-service/client.crt" "$company_pki_stage/client.crt"
+  for certificate_kind in server client; do
+    openssl verify -CAfile "$pki_root/ca.crt" "$company_pki_stage/$certificate_kind.crt" >/dev/null \
+      || fail "The generated CompanyService $certificate_kind certificate failed CA verification."
+    certificate_fingerprint="$(openssl x509 -in "$company_pki_stage/$certificate_kind.crt" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1)"
+    private_key_fingerprint="$(openssl pkey -in "$company_pki_stage/$certificate_kind.key" -pubout -outform DER | sha256sum | cut -d' ' -f1)"
+    [[ "$certificate_fingerprint" == "$private_key_fingerprint" ]] \
+      || fail "Generated CompanyService $certificate_kind certificate and private key do not match."
+  done
+  mv -- "$company_pki_stage" "$company_directory"
+  printf '%s\n' 'Added CompanyService mTLS credentials under the existing LOCAL-TEST CA. Existing certificates and keys were preserved.'
+  exit 0
+fi
 
 if [[ -d "$pki_root" ]]; then
   [[ -s "$pki_root/ca.crt" && -s "$pki_root/ca.key" ]] || fail "A partial LOCAL-TEST PKI exists; preserve it and inspect it manually."

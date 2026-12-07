@@ -1,5 +1,6 @@
 import os
 import importlib.util
+import hashlib
 import pathlib
 import pwd
 import shutil
@@ -7,6 +8,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 BACKEND_ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -129,6 +131,121 @@ class BuildAclPolicyTest(unittest.TestCase):
                     },
                 )
             )
+
+    def test_company_can_be_added_to_existing_install_without_rotating_peer_secrets(self):
+        provisioner_spec = importlib.util.spec_from_file_location(
+            "prepare_service_envs",
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py",
+        )
+        self.assertIsNotNone(provisioner_spec)
+        self.assertIsNotNone(provisioner_spec.loader)
+        provisioner = importlib.util.module_from_spec(provisioner_spec)
+        provisioner_spec.loader.exec_module(provisioner)
+
+        with tempfile.TemporaryDirectory(prefix="vct-local-test-company-add-") as temporary_directory:
+            temporary_root = pathlib.Path(temporary_directory)
+            services_directory = temporary_root / "services"
+            keys_directory = temporary_root / "keys"
+            company_environment = services_directory / "company.env"
+            company_key_directory = keys_directory / "company"
+            services_directory.mkdir()
+            keys_directory.mkdir()
+
+            existing_environment_paths = {}
+            for service_name in provisioner.SERVICES:
+                if service_name == "company":
+                    continue
+                environment_path = services_directory / f"{service_name}.env"
+                environment_path.write_text(f"APP_KEY=preserved-{service_name}\n", encoding="utf-8")
+                environment_path.chmod(0o640)
+                existing_environment_paths[environment_path] = environment_path.read_bytes()
+
+            key_sources = {}
+            existing_peer_key_paths = []
+            for key_name, references in AUTH_KEY_SPECS:
+                if not any(service_name == "company" for service_name, _variable_name in references):
+                    continue
+                relationship_key = (key_name.encode("ascii").hex()[:64].ljust(64, "0") + "\n").encode("ascii")
+                source_service = next(
+                    service_name for service_name, _variable_name in references if service_name != "company"
+                )
+                source_path = None
+                for peer_service, _variable_name in references:
+                    if peer_service == "company":
+                        continue
+                    source_directory = keys_directory / peer_service
+                    source_directory.mkdir(exist_ok=True)
+                    peer_key_path = source_directory / key_name
+                    peer_key_path.write_bytes(relationship_key)
+                    peer_key_path.chmod(0o640)
+                    existing_peer_key_paths.append(peer_key_path)
+                    if peer_service == source_service:
+                        source_path = peer_key_path
+                self.assertIsNotNone(source_path)
+                key_sources[key_name] = source_path
+
+            existing_hashes = {
+                path: hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in [*existing_environment_paths, *existing_peer_key_paths]
+            }
+            with mock.patch.object(provisioner.os, "chown"):
+                provisioner.add_company_environment_and_keys(
+                    company_environment,
+                    company_key_directory,
+                    0,
+                    "a" * 64,
+                    key_sources,
+                )
+                first_company_hashes = {
+                    path: hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in [company_environment, *company_key_directory.iterdir()]
+                }
+                provisioner.add_company_environment_and_keys(
+                    company_environment,
+                    company_key_directory,
+                    0,
+                    "b" * 64,
+                    key_sources,
+                )
+
+            self.assertEqual(company_environment.stat().st_mode & 0o777, 0o640)
+            company_values = provisioner.read_environment(company_environment)
+            self.assertEqual(company_values["DB_DATABASE"], "vicartech_local_test_company")
+            self.assertEqual(company_values["DB_PASSWORD"], "a" * 64)
+            self.assertEqual(company_values["AUTH_SIGNING_KEY_FILE"], str(provisioner.KEY_ROOT / "company/auth-v1-company.key"))
+            for key_name, source_path in key_sources.items():
+                self.assertEqual((company_key_directory / key_name).read_bytes(), source_path.read_bytes())
+                for peer_service in ("auth", "clients", "appointments", "interventions", "inventory", "billing", "accounting"):
+                    peer_key_path = keys_directory / peer_service / key_name
+                    if peer_key_path.exists():
+                        self.assertEqual((company_key_directory / key_name).read_bytes(), peer_key_path.read_bytes())
+            self.assertEqual(
+                existing_hashes,
+                {
+                    path: hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in [*existing_environment_paths, *existing_peer_key_paths]
+                },
+            )
+            self.assertEqual(
+                first_company_hashes,
+                {
+                    path: hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in [company_environment, *company_key_directory.iterdir()]
+                },
+            )
+            self.assertEqual(len(list(company_key_directory.iterdir())), len(key_sources))
+
+    def test_company_addition_remains_explicit_in_database_and_pki_provisioners(self):
+        database_provisioner = (
+            BACKEND_ROOT / "infrastructure/local-test/scripts/create-local-databases.sh"
+        ).read_text(encoding="utf-8")
+        pki_provisioner = PKI_GENERATOR.read_text(encoding="utf-8")
+
+        self.assertIn('if [[ "${1:-}" == "--add-company" ]]', database_provisioner)
+        self.assertIn('if [[ "${1:-}" == "--add-company" ]]', pki_provisioner)
+        self.assertIn("services_to_create=(company)", database_provisioner)
+        self.assertIn('[[ "$company_file_count" -eq 0 ]] || fail', pki_provisioner)
+        self.assertIn('"$pki_root/ca.key"', pki_provisioner)
 
 
 @unittest.skipUnless(os.geteuid() == 0, "The ACL integration regression requires root.")

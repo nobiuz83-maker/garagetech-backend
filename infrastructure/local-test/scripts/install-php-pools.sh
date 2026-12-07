@@ -245,7 +245,7 @@ install -o root -g root -m 0644 \
 
 systemctl daemon-reload
 
-printf '%s\n' 'Seven vct-local-test users, groups, and isolated FPM pools are configured.'
+printf '%s\n' 'Eight vct-local-test users, groups, persistent storage directories, and isolated FPM pools are configured.'
 printf '%s\n' 'Any old auth/clients accounts were renamed in place; their UID/GID and owned data were preserved.'
 printf '%s\n' 'Legacy pool configurations, when found, were copied to .pre-vct-account-migration backups before updating.'
 printf '%s\n' 'No existing account or data file was deleted. The standard PHP-FPM unit and www pool were not changed.'

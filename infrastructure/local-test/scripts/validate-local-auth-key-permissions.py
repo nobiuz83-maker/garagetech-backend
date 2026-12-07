@@ -26,6 +26,7 @@ SERVICE_NAMES = (
     "inventory",
     "billing",
     "accounting",
+    "company",
 )
 WWW_DATA = "www-data"
 
