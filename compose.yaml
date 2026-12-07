@@ -61,6 +61,11 @@ services:
       CACHE_STORE: database
       INTERNAL_AUTH_CLIENTS_KEY_FILE: /run/secrets/internal_clients_key
       INTERNAL_AUTH_APPOINTMENTS_KEY_FILE: /run/secrets/internal_appointments_key
+      INTERNAL_AUTH_COMPANY_KEY_FILE: /run/secrets/internal_company_key
+      INTERNAL_AUTH_V2_INTERVENTIONS_KEY_FILE: /run/secrets/internal_interventions_key
+      INTERNAL_AUTH_V2_INVENTORY_KEY_FILE: /run/secrets/internal_inventory_key
+      INTERNAL_AUTH_V2_BILLING_KEY_FILE: /run/secrets/internal_billing_key
+      INTERNAL_AUTH_V2_ACCOUNTING_KEY_FILE: /run/secrets/internal_accounting_key
       QUEUE_CONNECTION: sync
       LOG_CHANNEL: stderr
     secrets:
@@ -72,6 +77,16 @@ services:
         target: internal_clients_key
       - source: internal_appointments_key
         target: internal_appointments_key
+      - source: internal_company_key
+        target: internal_company_key
+      - source: internal_interventions_key
+        target: internal_interventions_key
+      - source: internal_inventory_key
+        target: internal_inventory_key
+      - source: internal_billing_key
+        target: internal_billing_key
+      - source: internal_accounting_key
+        target: internal_accounting_key
       - source: internal_ca_cert
         target: internal_ca_cert
       - source: auth_server_cert
@@ -298,6 +313,85 @@ services:
         target: db_password
     networks: [stage1_data]
     security_opt: ["no-new-privileges:true"]
+  company-service:
+    user: "1000:1000"
+    profiles: [company]
+    build:
+      context: ./services/company-service
+    image: vicartech-company-service:stage1
+    pull_policy: never
+    depends_on:
+      database:
+        condition: service_healthy
+      auth-service:
+        condition: service_started
+    environment:
+      APP_NAME: ViCarTech Company Service
+      APP_ENV: local
+      APP_DEBUG: "false"
+      APP_KEY_FILE: /run/secrets/app_key
+      DB_CONNECTION: mysql
+      DB_HOST: database
+      DB_PORT: "3306"
+      DB_DATABASE: vicartech_company
+      DB_USERNAME: vicartech_company_app
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      SESSION_DRIVER: file
+      CACHE_STORE: file
+      QUEUE_CONNECTION: sync
+      LOG_CHANNEL: stderr
+      AUTH_SERVICE_URL: https://auth-service:8443
+      AUTH_SESSION_COOKIE: vicartech-auth-session
+      AUTH_CA_CERTIFICATE_FILE: /run/secrets/auth_ca_cert
+      AUTH_CLIENT_CERTIFICATE_FILE: /run/secrets/auth_client_cert
+      AUTH_CLIENT_KEY_FILE: /run/secrets/auth_client_key
+      AUTH_SIGNING_KEY_FILE: /run/secrets/auth_signing_key
+      INTERNAL_AUTH_CLIENTS_KEY_FILE: /run/secrets/internal_clients_key
+      INTERNAL_AUTH_APPOINTMENTS_KEY_FILE: /run/secrets/internal_appointments_key
+      INTERNAL_AUTH_INTERVENTIONS_KEY_FILE: /run/secrets/internal_interventions_key
+      INTERNAL_AUTH_INVENTORY_KEY_FILE: /run/secrets/internal_inventory_key
+      INTERNAL_AUTH_BILLING_KEY_FILE: /run/secrets/internal_billing_key
+      INTERNAL_AUTH_ACCOUNTING_KEY_FILE: /run/secrets/internal_accounting_key
+      INTERNAL_AUTH_V2_CLIENTS_KEY_FILE: /run/secrets/internal_clients_key
+      INTERNAL_AUTH_V2_APPOINTMENTS_KEY_FILE: /run/secrets/internal_appointments_key
+      INTERNAL_AUTH_V2_INTERVENTIONS_KEY_FILE: /run/secrets/internal_interventions_key
+      INTERNAL_AUTH_V2_INVENTORY_KEY_FILE: /run/secrets/internal_inventory_key
+      INTERNAL_AUTH_V2_BILLING_KEY_FILE: /run/secrets/internal_billing_key
+      INTERNAL_AUTH_V2_ACCOUNTING_KEY_FILE: /run/secrets/internal_accounting_key
+      COMPANY_AUTH_INTERNAL_KEY_FILE: /run/secrets/internal_company_key
+    secrets:
+      - source: company_app_key
+        target: app_key
+      - source: company_db_password
+        target: db_password
+      - source: internal_ca_cert
+        target: auth_ca_cert
+      - source: company_internal_cert
+        target: auth_client_cert
+      - source: company_internal_key
+        target: auth_client_key
+      - source: internal_company_key
+        target: auth_signing_key
+      - source: internal_clients_key
+        target: internal_clients_key
+      - source: internal_appointments_key
+        target: internal_appointments_key
+      - source: internal_interventions_key
+        target: internal_interventions_key
+      - source: internal_inventory_key
+        target: internal_inventory_key
+      - source: internal_billing_key
+        target: internal_billing_key
+      - source: internal_accounting_key
+        target: internal_accounting_key
+      - source: internal_ca_cert
+        target: internal_ca_cert
+      - source: company_server_cert
+        target: auth_server_cert
+      - source: company_server_key
+        target: auth_server_key
+    networks: [stage1_data]
+    security_opt: ["no-new-privileges:true"]
 networks:
   stage1_data:
     internal: true
@@ -335,10 +429,24 @@ secrets:
     file: ${STAGE1_SECRETS_DIR:?Set a private secrets directory}/accounting-app-key
   accounting_db_password:
     file: ${STAGE1_SECRETS_DIR:?Set a private secrets directory}/accounting-db-password
+  company_app_key:
+    file: ${COMPANY_SECRETS_DIR:?Set private CompanyService secrets directory}/company-app-key
+  company_db_password:
+    file: ${STAGE1_SECRETS_DIR:?Set a private secrets directory}/company-db-password
   internal_clients_key:
     file: ${AUTH_STAGE2A_SECRETS_DIR:?Set private Auth secrets directory}/clients-signing-key
   internal_appointments_key:
     file: ${AUTH_STAGE2A_SECRETS_DIR:?Set private Auth secrets directory}/appointments-signing-key
+  internal_interventions_key:
+    file: ${AUTH_STAGE2A_SECRETS_DIR:?Set private Auth secrets directory}/interventions-signing-key
+  internal_inventory_key:
+    file: ${AUTH_STAGE2A_SECRETS_DIR:?Set private Auth secrets directory}/inventory-signing-key
+  internal_billing_key:
+    file: ${AUTH_STAGE2A_SECRETS_DIR:?Set private Auth secrets directory}/billing-signing-key
+  internal_accounting_key:
+    file: ${AUTH_STAGE2A_SECRETS_DIR:?Set private Auth secrets directory}/accounting-signing-key
+  internal_company_key:
+    file: ${COMPANY_SECRETS_DIR:?Set private CompanyService secrets directory}/company-signing-key
   internal_ca_cert:
     file: ${AUTH_STAGE2A_SECRETS_DIR:?Set private Auth secrets directory}/internal-ca.crt
   auth_server_cert:
@@ -357,6 +465,14 @@ secrets:
     file: ${AUTH_STAGE2A_SECRETS_DIR:?Set private Auth secrets directory}/appointments-client.key
   appointments_internal_signing_key:
     file: ${AUTH_STAGE2A_SECRETS_DIR:?Set private Auth secrets directory}/appointments-signing-key
+  company_internal_cert:
+    file: ${COMPANY_SECRETS_DIR:?Set private CompanyService secrets directory}/company-client.crt
+  company_internal_key:
+    file: ${COMPANY_SECRETS_DIR:?Set private CompanyService secrets directory}/company-client.key
+  company_server_cert:
+    file: ${COMPANY_SECRETS_DIR:?Set private CompanyService secrets directory}/company-server.crt
+  company_server_key:
+    file: ${COMPANY_SECRETS_DIR:?Set private CompanyService secrets directory}/company-server.key
   gateway_client_cert:
     file: ${AUTH_STAGE2B_SECRETS_DIR:?Set private Stage 2B secrets directory}/gateway-client.crt
   gateway_client_key:

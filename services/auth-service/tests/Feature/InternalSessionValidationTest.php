@@ -44,6 +44,46 @@ class InternalSessionValidationTest extends TestCase
             ->assertJsonMissingPath('email');
     }
 
+    public function test_company_service_can_validate_identity_without_a_company_permission(): void
+    {
+        $user = User::factory()->create();
+        config()->set('internal_auth.callers.company-service.key_file', $this->signingKeyFile);
+        $uri = '/api/internal/v1/identity/validate';
+        $headers = array_merge($this->signedHeaders('GET', $uri), ['X-Internal-Service' => 'company-service']);
+
+        $this->actingAs($user)
+            ->withHeaders($headers)
+            ->get($uri, ['Accept' => 'application/json'])
+            ->assertOk()
+            ->assertExactJson(['subject' => (string) $user->id]);
+    }
+
+    public function test_clients_service_can_validate_identity_without_a_company_permission(): void
+    {
+        $user = User::factory()->create();
+        $uri = '/api/internal/v1/identity/validate';
+
+        $this->actingAs($user)
+            ->withHeaders($this->signedHeaders('GET', $uri))
+            ->get($uri, ['Accept' => 'application/json'])
+            ->assertOk()
+            ->assertExactJson(['subject' => (string) $user->id]);
+    }
+
+    public function test_identity_validation_rejects_callers_without_identity_access(): void
+    {
+        $user = User::factory()->create();
+        config()->set('internal_auth.callers.appointments-service.key_file', $this->signingKeyFile);
+        config()->set('internal_auth.identity_callers', ['clients-service']);
+        $uri = '/api/internal/v1/identity/validate';
+        $headers = array_merge($this->signedHeaders('GET', $uri), ['X-Internal-Service' => 'appointments-service']);
+
+        $this->actingAs($user)
+            ->withHeaders($headers)
+            ->get($uri, ['Accept' => 'application/json'])
+            ->assertForbidden();
+    }
+
     public function test_a_caller_supplied_user_header_cannot_change_the_authenticated_subject(): void
     {
         $otherUser = User::factory()->create();

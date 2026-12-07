@@ -44,11 +44,12 @@ compose pull
 compose up -d --wait \
   database-auth database-clients database-appointments database-interventions \
   database-inventory database-billing database-accounting
+  database-company
 
 # This archive is encrypted and uploaded off-server before any schema change.
 "$deployment_directory/backup.sh"
 
-services=(auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service)
+services=(auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service company-service)
 for service_name in "${services[@]}"; do
   compose run --rm --no-deps "$service_name" php artisan migrate --force --no-interaction
 done

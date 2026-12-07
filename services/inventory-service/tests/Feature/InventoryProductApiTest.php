@@ -30,27 +30,37 @@ final class InventoryProductApiTest extends TestCase
         DB::table('company_subjects')->insert(['company_id' => $this->companyId, 'status' => 'active', 'directory_version' => 1]);
         $this->keyFile = tempnam(sys_get_temp_dir(), 'inventory-auth-');
         file_put_contents($this->keyFile, str_repeat('k', 48));
+        $serviceName = (string) config('company_security.service_name');
         config()->set('company_security.enabled', true);
         config()->set('company_security.auth_url', 'https://auth-service:8443');
         foreach (['ca_certificate_file', 'client_certificate_file', 'client_key_file', 'signing_key_file'] as $setting) {
             config()->set('company_security.'.$setting, $this->keyFile);
+            config()->set('remote_auth.'.$setting, $this->keyFile);
+            config()->set('company_service.'.$setting, $this->keyFile);
         }
+        config()->set('remote_auth.url', 'https://auth-service:8443');
+        config()->set('remote_auth.service_name', $serviceName);
+        config()->set('company_service.url', 'https://company-service:8443');
+        config()->set('company_service.service_name', $serviceName);
         Http::preventStrayRequests();
         Http::fake(function (ClientRequest $request) {
-            $read = $request->method() === 'GET';
-            if ($read) {
-                parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
-                $permissions = explode(',', $query['requiredPermissions']);
-            } else {
-                $permissions = $request->data()['requiredPermissions'];
+            $requestPath = parse_url($request->url(), PHP_URL_PATH) ?: '';
+            if (str_ends_with($requestPath, '/identity/validate')) {
+                return Http::response(['subject' => '17']);
+            }
+            if (! str_ends_with($requestPath, '/authorization')) {
+                return Http::response([], 404);
             }
 
-            return Http::response([
-                'schemaVersion' => 2, 'subject' => '17', 'companyId' => $this->companyId,
-                'membershipId' => (string) Str::uuid(), 'authorizationVersion' => 1,
-                'permissions' => $permissions, 'purpose' => $read ? 'resource.read' : 'resource.write',
-                'requestId' => $this->requestId, 'allowed' => true,
-            ]);
+            return Http::response(['data' => [
+                'companyId' => $request->header('X-Company-ID')[0] ?? null,
+                'companyStatus' => 'active',
+                'membershipStatus' => 'active',
+                'membershipId' => (string) Str::uuid(),
+                'authorizationVersion' => 1,
+                'permissions' => $request->data()['requiredPermissions'] ?? [],
+                'authorized' => true,
+            ]]);
         });
         $this->withHeaders(['X-Company-ID' => $this->companyId, 'X-Request-ID' => $this->requestId, 'X-XSRF-TOKEN' => 'synthetic-csrf'])->withCredentials();
     }

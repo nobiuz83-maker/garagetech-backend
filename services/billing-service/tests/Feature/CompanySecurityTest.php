@@ -9,6 +9,7 @@ use App\Services\CompanyRequestSignature;
 use App\Services\SensitiveOperationAuthorization;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -41,10 +42,17 @@ class CompanySecurityTest extends TestCase
         DB::table('company_subjects')->insert(['company_id' => $this->companyId, 'status' => 'active', 'directory_version' => 1]);
         $this->keyFile = tempnam(sys_get_temp_dir(), 'company-security-');
         file_put_contents($this->keyFile, str_repeat('k', 48));
+        $serviceName = (string) config('company_security.service_name');
         config()->set('company_security.auth_url', 'https://auth-service:8443');
         foreach (['ca_certificate_file', 'client_certificate_file', 'client_key_file', 'signing_key_file'] as $setting) {
             config()->set('company_security.'.$setting, $this->keyFile);
+            config()->set('remote_auth.'.$setting, $this->keyFile);
+            config()->set('company_service.'.$setting, $this->keyFile);
         }
+        config()->set('remote_auth.url', 'https://auth-service:8443');
+        config()->set('remote_auth.service_name', $serviceName);
+        config()->set('company_service.url', 'https://company-service:8443');
+        config()->set('company_service.service_name', $serviceName);
         Http::preventStrayRequests();
         Route::middleware(['company.boundary', 'company.permission:'.$this->prefix.'.read'])->get('/security-test/read', fn (Request $request): array => ['subject' => $request->user()->subject, 'companyId' => $request->user()->companyId]);
         Route::middleware(['company.boundary', 'company.permission:'.$this->writePermission()])->post('/security-test/write', fn (): array => ['accepted' => true]);
@@ -81,18 +89,29 @@ class CompanySecurityTest extends TestCase
         $this->fakeHttp(['*' => Http::response($this->identity())]);
         $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')->withHeader('X-User-ID', '999')->getJson('/security-test/read')->assertOk()->assertJsonPath('subject', '17');
         $this->getJson('/security-test/read')->assertOk();
-        Http::assertSentCount(2);
-        Http::assertSent(fn ($request): bool => $request->hasHeader('Cookie', 'vicartech-auth-session=opaque') && ! $request->hasHeader('X-User-ID') && $request->hasHeader('X-Company-ID', $this->companyId));
+        Http::assertSentCount(4);
+        Http::assertSent(fn ($request): bool => $request->hasHeader('Cookie', 'vicartech-auth-session=opaque') && ! $request->hasHeader('X-User-ID'));
+        Http::assertSent(fn ($request): bool => $request->hasHeader('X-Company-ID', $this->companyId) && ! $request->hasHeader('X-User-ID'));
     }
 
     public function test_mismatched_or_malformed_success_responses_fail_closed(): void
     {
-        foreach ([['companyId' => (string) Str::uuid()], ['requestId' => (string) Str::uuid()], ['allowed' => 'true'], ['allowed' => false], ['permissions' => ['billing.refunds.record']], ['authorizationVersion' => 0], ['membershipId' => '17'], ['subject' => 17], ['unexpected' => 'field']] as $change) {
+        foreach ([
+            [['companyId' => (string) Str::uuid()], 403],
+            [['companyStatus' => 'archived'], 403],
+            [['membershipStatus' => 'revoked'], 403],
+            [['allowed' => 'true'], 403],
+            [['allowed' => false], 403],
+            [['permissions' => ['billing.refunds.record']], 403],
+            [['authorizationVersion' => 0], 403],
+            [['membershipId' => '17'], 403],
+            [['subject' => 17], 503],
+        ] as [$change, $expectedStatus]) {
             $this->fakeHttp(['*' => Http::response(array_replace($this->identity(), $change))]);
-            $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')->getJson('/security-test/read')->assertStatus(503);
+            $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')->getJson('/security-test/read')->assertStatus($expectedStatus);
         }
         $this->fakeHttp(['*' => Http::response('not-json')]);
-        $this->getJson('/security-test/read')->assertStatus(503);
+        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')->getJson('/security-test/read')->assertStatus(503);
     }
 
     public function test_session_and_permission_denials_are_distinct_from_upstream_failures(): void
@@ -109,7 +128,18 @@ class CompanySecurityTest extends TestCase
 
     public function test_outage_never_reuses_a_previously_successful_identity(): void
     {
-        Http::fakeSequence()->push($this->identity())->pushResponse(Http::failedConnection('Connection refused or timed out.'));
+        $sessionValidationRequests = 0;
+        Http::fake(function ($request) use (&$sessionValidationRequests) {
+            if (str_ends_with(parse_url($request->url(), PHP_URL_PATH) ?: '', '/identity/validate')) {
+                $sessionValidationRequests++;
+
+                return $sessionValidationRequests === 1
+                    ? Http::response(['subject' => '17'])
+                    : Http::failedConnection('Connection refused or timed out.');
+            }
+
+            return Http::response(['data' => $this->companyAuthorization()]);
+        });
         $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')->getJson('/security-test/read')->assertOk();
         $this->getJson('/security-test/read')->assertStatus(503);
     }
@@ -117,19 +147,19 @@ class CompanySecurityTest extends TestCase
     public function test_missing_tls_material_and_plaintext_auth_url_fail_closed(): void
     {
         $this->fakeHttp();
-        config()->set('company_security.client_key_file', '/missing/key');
+        config()->set('remote_auth.client_key_file', '/missing/key');
         $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')->getJson('/security-test/read')->assertStatus(503);
-        config()->set('company_security.client_key_file', $this->keyFile);
-        config()->set('company_security.auth_url', 'http://auth-service');
+        config()->set('remote_auth.client_key_file', $this->keyFile);
+        config()->set('remote_auth.url', 'http://auth-service');
         $this->getJson('/security-test/read')->assertStatus(503);
         Http::assertNothingSent();
     }
 
-    public function test_unknown_or_pending_company_is_not_created_from_an_auth_response(): void
+    public function test_company_access_is_authorized_remotely_without_relying_on_a_local_company_projection(): void
     {
         DB::table('company_subjects')->where('company_id', $this->companyId)->update(['status' => 'pending']);
         $this->fakeHttp(['*' => Http::response($this->identity())]);
-        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')->getJson('/security-test/read')->assertStatus(503);
+        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')->getJson('/security-test/read')->assertOk();
         $this->assertDatabaseCount('company_subjects', 1);
     }
 
@@ -142,7 +172,8 @@ class CompanySecurityTest extends TestCase
         $this->withHeader('Idempotency-Key', 'synthetic-intention-01')->postJson('/security-test/write')->assertOk();
         $this->assertDatabaseHas('company_security_audits', ['action' => 'command.authorized', 'actor_subject' => '17', 'company_id' => $this->companyId]);
         $this->assertStringNotContainsString('opaque', DB::table('company_security_audits')->first()->details);
-        Http::assertSent(fn ($request): bool => $request->method() === 'POST' && $request->hasHeader('X-XSRF-TOKEN', 'opaque-csrf') && $request->data()['requiredPermissions'] === [$this->writePermission()]);
+        Http::assertSent(fn ($request): bool => str_ends_with(parse_url($request->url(), PHP_URL_PATH) ?: '', '/identity/validate') && $request->method() === 'POST' && $request->hasHeader('X-XSRF-TOKEN', 'opaque-csrf'));
+        Http::assertSent(fn ($request): bool => str_ends_with(parse_url($request->url(), PHP_URL_PATH) ?: '', '/authorization') && $request->method() === 'POST' && ($request->data()['requiredPermissions'] ?? []) === [$this->writePermission()]);
     }
 
     public function test_only_secure_host_only_session_cookies_are_relayed(): void
@@ -152,7 +183,8 @@ class CompanySecurityTest extends TestCase
         $this->assertCount(2, $response->headers->getCookies());
         foreach (['Domain=example.com; Secure; HttpOnly; Path=/; SameSite=Lax', 'HttpOnly; Path=/; SameSite=Lax', 'Secure; Path=/; SameSite=Lax', 'Secure; HttpOnly; Path=/api; SameSite=Lax'] as $attributes) {
             $this->fakeHttp(['*' => Http::response($this->identity(), 200, ['Set-Cookie' => 'vicartech-auth-session=invalid; '.$attributes])]);
-            $this->getJson('/security-test/read')->assertStatus(503);
+            $response = $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')->getJson('/security-test/read')->assertOk();
+            $this->assertCount(0, $response->headers->getCookies());
         }
     }
 
@@ -265,7 +297,59 @@ class CompanySecurityTest extends TestCase
     {
         Http::swap(new Factory);
         Http::preventStrayRequests();
-        Http::fake($callback);
+        $stubResponse = is_array($callback) ? ($callback['*'] ?? null) : null;
+        if (is_object($stubResponse) && method_exists($stubResponse, 'wait')) {
+            $stubResponse = new Response($stubResponse->wait());
+        }
+        Http::fake(function ($request) use ($stubResponse) {
+            $requestPath = parse_url($request->url(), PHP_URL_PATH) ?: '';
+
+            if (str_ends_with($requestPath, '/identity/validate')) {
+                if ($stubResponse === null || $stubResponse->status() === 403) {
+                    return Http::response(['subject' => '17']);
+                }
+
+                if ($stubResponse->status() === 200) {
+                    $subject = $stubResponse->json('subject');
+
+                    return $subject === null
+                        ? Http::response($stubResponse->body(), 200, $stubResponse->headers())
+                        : Http::response(['subject' => $subject], 200, $stubResponse->headers());
+                }
+
+                if ($stubResponse->status() === 401) {
+                    $errorCode = $stubResponse->json('error.code');
+                    $authenticationError = in_array($errorCode, ['INVALID_REQUEST_SIGNATURE', 'MACHINE_AUTHENTICATION_FAILED'], true)
+                        ? 'INVALID_REQUEST_SIGNATURE'
+                        : 'UNAUTHENTICATED';
+
+                    return Http::response(['error' => $authenticationError], 401, $stubResponse->headers());
+                }
+
+                return Http::response($stubResponse->json() ?? $stubResponse->body(), $stubResponse->status(), $stubResponse->headers());
+            }
+
+            if ($stubResponse === null) {
+                return Http::response(['data' => $this->companyAuthorization()]);
+            }
+
+            if ($stubResponse->status() !== 200) {
+                return Http::response($stubResponse->json() ?? $stubResponse->body(), $stubResponse->status(), $stubResponse->headers());
+            }
+
+            $legacyIdentity = $stubResponse->json();
+            $authorization = array_replace($this->companyAuthorization(), [
+                'companyId' => $legacyIdentity['companyId'] ?? $request->header('X-Company-ID'),
+                'membershipId' => $legacyIdentity['membershipId'] ?? 'd96fc044-eeb5-4a26-876c-c20635cb5387',
+                'authorizationVersion' => $legacyIdentity['authorizationVersion'] ?? 1,
+                'permissions' => $legacyIdentity['permissions'] ?? [$this->prefix.'.read'],
+                'authorized' => $legacyIdentity['allowed'] ?? true,
+                'companyStatus' => $legacyIdentity['companyStatus'] ?? 'active',
+                'membershipStatus' => $legacyIdentity['membershipStatus'] ?? 'active',
+            ]);
+
+            return Http::response(['data' => $authorization], 200, $stubResponse->headers());
+        });
     }
 
     private function writePermission(): string
@@ -278,6 +362,20 @@ class CompanySecurityTest extends TestCase
     private function identity(bool $write = false): array
     {
         return ['schemaVersion' => 2, 'subject' => '17', 'companyId' => $this->companyId, 'membershipId' => 'd96fc044-eeb5-4a26-876c-c20635cb5387', 'authorizationVersion' => 1, 'permissions' => [$write ? $this->writePermission() : $this->prefix.'.read'], 'purpose' => $write ? 'resource.write' : 'resource.read', 'requestId' => $this->requestId, 'allowed' => true];
+    }
+
+    /** @return array<string, mixed> */
+    private function companyAuthorization(): array
+    {
+        return [
+            'companyId' => $this->companyId,
+            'companyStatus' => 'active',
+            'membershipStatus' => 'active',
+            'membershipId' => 'd96fc044-eeb5-4a26-876c-c20635cb5387',
+            'authorizationVersion' => 1,
+            'permissions' => [$this->prefix.'.read'],
+            'authorized' => true,
+        ];
     }
 
     private function machineHeaders(): array

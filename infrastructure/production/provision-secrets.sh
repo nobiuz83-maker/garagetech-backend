@@ -35,13 +35,14 @@ create_app_key() {
 }
 
 create_hex_secret mariadb_root_password
-for service_name in auth clients appointments interventions inventory billing accounting; do
+for service_name in auth clients appointments interventions inventory billing accounting company; do
   create_app_key "${service_name}_app_key"
   create_hex_secret "${service_name}_db_password"
 done
 
 create_hex_secret internal_auth_clients_key
 create_hex_secret internal_auth_appointments_key
+create_hex_secret internal_auth_company_key
 create_hex_secret appointments_relationship_key
 for service_name in clients appointments interventions inventory billing accounting; do
   create_hex_secret "v2_${service_name}_key"
@@ -58,7 +59,7 @@ chmod 0400 "$tls_directory/ca-private/ca.key"
 chmod 0444 "$tls_directory/ca.crt"
 
 for service_name in gateway auth-service clients-service appointments-service \
-  interventions-service inventory-service billing-service accounting-service; do
+  interventions-service inventory-service billing-service accounting-service company-service; do
   service_tls_directory="$tls_directory/$service_name"
   install -d -m 0700 "$service_tls_directory" "$service_tls_directory/current" \
     "$service_tls_directory/server"

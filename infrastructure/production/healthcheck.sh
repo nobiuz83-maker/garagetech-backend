@@ -9,7 +9,7 @@ compose=(docker compose --env-file "$environment_file" -f "$compose_file")
 
 "${compose[@]}" ps
 for service_name in gateway frontend auth-service clients-service appointments-service \
-  interventions-service inventory-service billing-service accounting-service \
+  interventions-service inventory-service billing-service accounting-service company-service \
   appointments-notification-worker appointments-scheduler; do
   health_status="$("${compose[@]}" ps --format json "$service_name" | \
     python3 -c 'import json,sys; rows=[json.loads(line) for line in sys.stdin if line.strip()]; print(rows[0].get("Health", "") if rows else "")')"
@@ -20,7 +20,7 @@ for service_name in gateway frontend auth-service clients-service appointments-s
 done
 
 for database_service in database-auth database-clients database-appointments \
-  database-interventions database-inventory database-billing database-accounting; do
+  database-interventions database-inventory database-billing database-accounting database-company; do
   if [[ -n $("${compose[@]}" port "$database_service" 3306 2>/dev/null || true) ]]; then
     echo "Database $database_service unexpectedly publishes port 3306." >&2
     exit 1

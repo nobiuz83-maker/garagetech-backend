@@ -56,6 +56,7 @@ jobs:
           - inventory-service
           - billing-service
           - accounting-service
+          - company-service
     defaults:
       run:
         working-directory: ${{ matrix.component == 'root' && '.' || format('services/{0}', matrix.component) }}
@@ -117,6 +118,7 @@ jobs:
           - inventory-service
           - billing-service
           - accounting-service
+          - company-service
     defaults:
       run:
         working-directory: ${{ matrix.component == 'root' && '.' || format('services/{0}', matrix.component) }}
@@ -245,7 +247,7 @@ jobs:
   security-tests:
     name: Security tests (${{ matrix.component }})
     needs: [branch-context, composer-validation]
-    if: ${{ contains(fromJSON('["test","release","main"]'), needs.branch-context.outputs.target_branch) }}
+    if: ${{ contains(fromJSON('["develop","test","release","main"]'), needs.branch-context.outputs.target_branch) }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -259,6 +261,7 @@ jobs:
           - inventory-service
           - billing-service
           - accounting-service
+          - company-service
     defaults:
       run:
         working-directory: ${{ matrix.component == 'root' && '.' || format('services/{0}', matrix.component) }}
@@ -316,7 +319,7 @@ jobs:
   mariadb-validation:
     name: MariaDB migration and integration tests (${{ matrix.component }})
     needs: [branch-context, composer-validation]
-    if: ${{ contains(fromJSON('["test","release","main"]'), needs.branch-context.outputs.target_branch) }}
+    if: ${{ contains(fromJSON('["develop","test","release","main"]'), needs.branch-context.outputs.target_branch) }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -329,6 +332,7 @@ jobs:
           - inventory-service
           - billing-service
           - accounting-service
+          - company-service
     defaults:
       run:
         working-directory: services/${{ matrix.component }}
@@ -401,7 +405,7 @@ jobs:
           COMPONENT_NAME="$COMPONENT" php <<'PHP'
           <?php
           $serviceName = getenv('COMPONENT_NAME');
-          $allowedServices = ['auth', 'clients', 'appointments', 'interventions', 'inventory', 'billing', 'accounting'];
+          $allowedServices = ['auth', 'clients', 'appointments', 'interventions', 'inventory', 'billing', 'accounting', 'company'];
           $serviceName = preg_replace('/-service$/', '', $serviceName);
           if (! in_array($serviceName, $allowedServices, true)) {
               throw new RuntimeException('The CI component is not an approved service name.');
@@ -441,6 +445,9 @@ jobs:
       - name: Run the MariaDB company security integration test
         if: ${{ contains(fromJSON('["auth-service","interventions-service","inventory-service","billing-service","accounting-service"]'), matrix.component) }}
         run: php artisan test --display-warnings --filter=CompanySecurityMariaDbTest
+      - name: Run CompanyService MariaDB constraints integration test
+        if: ${{ matrix.component == 'company-service' }}
+        run: php artisan test --display-warnings --filter=CompanyServiceMariaDbTest
 
   production-lite-validation:
     name: PRODUCTION-LITE and deployment artifact validation

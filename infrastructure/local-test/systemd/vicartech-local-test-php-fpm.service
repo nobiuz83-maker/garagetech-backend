@@ -1,0 +1,24 @@
+[Unit]
+Description=ViCarTech LOCAL-TEST isolated PHP-FPM pools
+After=network.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/php-fpm8.3 -t --fpm-config /etc/vicartech-local-test/php-fpm.conf
+ExecStart=/usr/sbin/php-fpm8.3 --nodaemonize --fpm-config /etc/vicartech-local-test/php-fpm.conf
+ExecReload=/usr/sbin/php-fpm8.3 -t --fpm-config /etc/vicartech-local-test/php-fpm.conf
+ExecReload=/bin/kill -s USR2 $MAINPID
+Restart=on-failure
+RestartSec=3s
+KillSignal=SIGQUIT
+TimeoutStopSec=30s
+LimitNOFILE=4096
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/srv/garagetech-local-test
+ReadWritePaths=/run/php /var/log/vicartech-local-test /srv/garagetech-local-test/shared
+
+[Install]
+WantedBy=multi-user.target

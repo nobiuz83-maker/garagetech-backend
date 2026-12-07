@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Models\Intervention;
+use GuzzleHttp\Promise\PromiseInterface;
+use Illuminate\Http\Client\Request as OutgoingRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -28,11 +30,18 @@ final class InterventionReadApiTest extends TestCase
         $this->requestId = (string) Str::uuid();
         $this->keyFile = tempnam(sys_get_temp_dir(), 'intervention-auth-');
         file_put_contents($this->keyFile, str_repeat('k', 48));
+        $serviceName = (string) config('company_security.service_name');
         config()->set('company_security.enabled', true);
         config()->set('company_security.auth_url', 'https://auth-service:8443');
         foreach (['ca_certificate_file', 'client_certificate_file', 'client_key_file', 'signing_key_file'] as $setting) {
             config()->set('company_security.'.$setting, $this->keyFile);
+            config()->set('remote_auth.'.$setting, $this->keyFile);
+            config()->set('company_service.'.$setting, $this->keyFile);
         }
+        config()->set('remote_auth.url', 'https://auth-service:8443');
+        config()->set('remote_auth.service_name', $serviceName);
+        config()->set('company_service.url', 'https://company-service:8443');
+        config()->set('company_service.service_name', $serviceName);
         Http::preventStrayRequests();
         $this->withHeaders(['X-Company-ID' => $this->companyId, 'X-Request-ID' => $this->requestId])->withCredentials();
     }
@@ -45,12 +54,7 @@ final class InterventionReadApiTest extends TestCase
 
     public function test_authenticated_search_and_detail_exclude_other_companies(): void
     {
-        Http::fake(['*' => Http::response([
-            'schemaVersion' => 2, 'subject' => '17', 'companyId' => $this->companyId,
-            'membershipId' => (string) Str::uuid(), 'authorizationVersion' => 1,
-            'permissions' => ['interventions.read'], 'purpose' => 'resource.read',
-            'requestId' => $this->requestId, 'allowed' => true,
-        ])]);
+        Http::fake(fn ($request) => $this->companyIdentityResponse($request));
         $own = $this->createIntervention($this->companyId, 'Oil inspection');
         $foreign = $this->createIntervention((string) Str::uuid(), 'Oil inspection');
 
@@ -79,17 +83,19 @@ final class InterventionReadApiTest extends TestCase
         foreach (['ca_certificate_file', 'client_certificate_file', 'client_key_file'] as $setting) {
             config()->set('intervention_references.'.$setting, $this->keyFile);
         }
-        Http::fake([
-            'https://auth-service:8443/*' => Http::response([
-                'schemaVersion' => 2, 'subject' => '17', 'companyId' => $this->companyId,
-                'membershipId' => (string) Str::uuid(), 'authorizationVersion' => 1,
-                'permissions' => ['interventions.write'], 'purpose' => 'resource.write',
-                'requestId' => $this->requestId, 'allowed' => true,
-            ]),
-            'https://clients-service:8443/*' => Http::response(['data' => [
-                'id' => $payload['clientId'], 'vehicles' => [['id' => $payload['vehicleId'], 'clientId' => $payload['clientId']]],
-            ]]),
-        ]);
+        Http::fake(function ($request) use ($payload) {
+            $identityResponse = $this->companyIdentityResponse($request);
+            if ($identityResponse !== null) {
+                return $identityResponse;
+            }
+            if (str_contains($request->url(), 'clients-service')) {
+                return Http::response(['data' => [
+                    'id' => $payload['clientId'], 'vehicles' => [['id' => $payload['vehicleId'], 'clientId' => $payload['clientId']]],
+                ]]);
+            }
+
+            return Http::response([], 404);
+        });
         $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')
             ->withHeaders(['X-XSRF-TOKEN' => 'csrf', 'Idempotency-Key' => 'synthetic-create-0001'])
             ->postJson('/api/v1/interventions', $payload)->assertCreated()->assertJsonPath('data.id', $payload['id']);
@@ -124,20 +130,24 @@ final class InterventionReadApiTest extends TestCase
         foreach (['ca_certificate_file', 'client_certificate_file', 'client_key_file'] as $setting) {
             config()->set('intervention_references.'.$setting, $this->keyFile);
         }
-        Http::fake([
-            'https://auth-service:8443/*' => Http::response([
-                'schemaVersion' => 2, 'subject' => '17', 'companyId' => $this->companyId,
-                'membershipId' => (string) Str::uuid(), 'authorizationVersion' => 1,
-                'permissions' => ['interventions.write'], 'purpose' => 'resource.write',
-                'requestId' => $this->requestId, 'allowed' => true,
-            ]),
-            'https://clients-service:8443/*' => Http::response(['data' => [
-                'id' => $payload['clientId'], 'vehicles' => [['id' => $payload['vehicleId'], 'clientId' => $payload['clientId']]],
-            ]]),
-            'https://appointments-service:8443/*' => Http::response(['data' => [
-                'id' => $payload['appointmentId'], 'clientId' => $payload['clientId'], 'vehicleId' => $payload['vehicleId'],
-            ]]),
-        ]);
+        Http::fake(function ($request) use ($payload) {
+            $identityResponse = $this->companyIdentityResponse($request);
+            if ($identityResponse !== null) {
+                return $identityResponse;
+            }
+            if (str_contains($request->url(), 'clients-service')) {
+                return Http::response(['data' => [
+                    'id' => $payload['clientId'], 'vehicles' => [['id' => $payload['vehicleId'], 'clientId' => $payload['clientId']]],
+                ]]);
+            }
+            if (str_contains($request->url(), 'appointments-service')) {
+                return Http::response(['data' => [
+                    'id' => $payload['appointmentId'], 'clientId' => $payload['clientId'], 'vehicleId' => $payload['vehicleId'],
+                ]]);
+            }
+
+            return Http::response([], 404);
+        });
 
         $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')
             ->withHeaders(['X-XSRF-TOKEN' => 'csrf', 'Idempotency-Key' => 'appointment-create-0001'])
@@ -175,5 +185,26 @@ final class InterventionReadApiTest extends TestCase
             'diagnosis' => '', 'notes' => '', 'labor_rate_cents' => 10000, 'labor_hours' => '1.0000',
             'data' => ['schemaVersion' => 1],
         ]);
+    }
+
+    private function companyIdentityResponse(OutgoingRequest $request): ?PromiseInterface
+    {
+        $requestPath = parse_url($request->url(), PHP_URL_PATH) ?: '';
+        if (str_ends_with($requestPath, '/api/internal/v1/identity/validate')) {
+            return Http::response(['subject' => '17']);
+        }
+        if (str_ends_with($requestPath, '/authorization')) {
+            return Http::response(['data' => [
+                'companyId' => $request->header('X-Company-ID')[0] ?? null,
+                'companyStatus' => 'active',
+                'membershipStatus' => 'active',
+                'membershipId' => '11111111-1111-4111-8111-111111111111',
+                'authorizationVersion' => 1,
+                'permissions' => $request->data()['requiredPermissions'] ?? [],
+                'authorized' => true,
+            ]]);
+        }
+
+        return null;
     }
 }

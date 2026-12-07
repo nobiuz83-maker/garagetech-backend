@@ -4,6 +4,7 @@ use App\Auth\SecurityFailure;
 use App\Http\Middleware\CompanySecurityBoundary;
 use App\Http\Middleware\PreventAuthenticationCaching;
 use App\Http\Middleware\RequireCompanySession;
+use App\Http\Middleware\RequireInternalIdentityCaller;
 use App\Http\Middleware\VerifyCompanyMachine;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\QueryException;
@@ -29,6 +30,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'company.boundary' => CompanySecurityBoundary::class,
             'company.machine' => VerifyCompanyMachine::class,
             'company.session' => RequireCompanySession::class,
+            'internal.identity-caller' => RequireInternalIdentityCaller::class,
         ]);
         $middleware->statefulApi();
         $middleware->redirectGuestsTo(fn (): null => null);

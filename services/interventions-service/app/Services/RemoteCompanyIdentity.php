@@ -4,12 +4,13 @@ namespace App\Services;
 
 use App\Auth\CompanyActor;
 use App\Auth\SecurityFailure;
-use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Cookie;
+use Throwable;
 
 final class RemoteCompanyIdentity
 {
@@ -18,125 +19,245 @@ final class RemoteCompanyIdentity
     /** @param list<string> $permissions */
     public function verify(Request $request, array $permissions, string $purpose): CompanyActor
     {
-        $cookieName = config('company_security.session_cookie');
-        $cookie = $request->cookies->get($cookieName);
-        if (! is_string($cookie) || $cookie === '') {
+        $companyId = $request->header('X-Company-ID', '');
+        $requestId = $request->header('X-Request-ID', '');
+        $sessionCookieName = config('remote_auth.session_cookie');
+        $sessionCookie = $request->cookies->get($sessionCookieName);
+        if (! is_string($sessionCookie) || $sessionCookie === '') {
             throw new SecurityFailure('UNAUTHENTICATED', 401);
         }
-        $companyId = $request->header('X-Company-ID', '');
-        if (! Str::isUuid($companyId)) {
-            throw new SecurityFailure($companyId === '' ? 'COMPANY_CONTEXT_REQUIRED' : 'COMPANY_CONTEXT_INVALID', 400);
+        if (! Str::isUuid($companyId) || ! Str::isUuid($requestId)) {
+            throw new SecurityFailure('COMPANY_CONTEXT_REQUIRED', 400);
         }
-        $read = $purpose === 'resource.read';
-        if (! $read && (! $request->hasHeader('X-XSRF-TOKEN') || $request->header('X-XSRF-TOKEN') === '')) {
+
+        $isRead = $purpose === 'resource.read';
+        if (! $isRead && (! $request->hasHeader('X-XSRF-TOKEN') || $request->header('X-XSRF-TOKEN') === '')) {
             throw new SecurityFailure('CSRF_TOKEN_MISMATCH', 419);
         }
-        $this->validateConfiguration();
-        $method = $read ? 'GET' : 'POST';
-        $target = '/api/internal/v2/session/validate';
-        $body = '';
-        if ($read) {
-            $target .= '?'.http_build_query(['requiredPermissions' => implode(',', $permissions), 'purpose' => $purpose], '', '&', PHP_QUERY_RFC3986);
-        } else {
-            $body = json_encode(['requiredPermissions' => $permissions, 'purpose' => $purpose], JSON_THROW_ON_ERROR);
-        }
-        $headers = [
-            'Accept' => 'application/json', 'X-Internal-Service' => config('company_security.service_name'),
-            'X-Company-ID' => $companyId, 'X-Request-ID' => $request->header('X-Request-ID'),
-            'X-Internal-Timestamp' => (string) now()->timestamp, 'X-Internal-Nonce' => Str::random(32),
-            'Cookie' => $cookieName.'='.rawurlencode($cookie),
-        ];
-        if (! $read) {
-            $headers['Content-Type'] = 'application/json';
-            $headers['X-XSRF-TOKEN'] = $request->header('X-XSRF-TOKEN');
-        }
-        $headers['X-Internal-Signature'] = hash_hmac('sha256', $this->signature->canonical($method, $target, $headers, $body),
-            file_get_contents(config('company_security.signing_key_file')));
-        try {
-            $client = Http::withOptions([
-                'verify' => config('company_security.ca_certificate_file'),
-                'cert' => config('company_security.client_certificate_file'),
-                'ssl_key' => config('company_security.client_key_file'),
-                'connect_timeout' => config('company_security.connect_timeout_seconds'),
-                'timeout' => config('company_security.timeout_seconds'), 'allow_redirects' => false,
-            ])->withHeaders($headers);
-            $url = rtrim(config('company_security.auth_url'), '/').$target;
-            $response = $read ? $client->get($url) : $client->withBody($body, 'application/json')->post($url);
-        } catch (ConnectionException) {
+
+        $userId = $this->verifyAuthenticatedSession($request, $sessionCookieName, $sessionCookie, $isRead);
+        $authorization = $this->requestCompanyAuthorization($request, $companyId, $requestId, $userId, $permissions);
+        $payload = $authorization->json('data');
+
+        if ($authorization->status() !== 200) {
+            if (in_array($authorization->status(), [403, 404], true)) {
+                throw new SecurityFailure('COMPANY_ACCESS_DENIED', 403);
+            }
+
             throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
         }
-        $payload = $response->json();
-        if ($response->status() !== 200) {
-            $this->rejectResponse($response, $payload, $request->header('X-Request-ID'));
-        }
-        $expectedKeys = ['schemaVersion', 'subject', 'companyId', 'membershipId', 'authorizationVersion', 'permissions', 'purpose', 'requestId', 'allowed'];
-        if (! is_array($payload) || count($payload) !== count($expectedKeys) || array_diff($expectedKeys, array_keys($payload)) !== []
-            || $payload['schemaVersion'] !== 2 || $payload['allowed'] !== true
-            || ! is_string($payload['subject']) || ! preg_match('/^[1-9][0-9]{0,19}$/D', $payload['subject'])
-            || $payload['companyId'] !== $companyId || $payload['requestId'] !== $request->header('X-Request-ID')
-            || ! is_string($payload['membershipId']) || ! Str::isUuid($payload['membershipId'])
-            || ! is_int($payload['authorizationVersion']) || $payload['authorizationVersion'] < 1 || $payload['authorizationVersion'] > 9007199254740991
-            || $payload['purpose'] !== $purpose || ! is_array($payload['permissions']) || ! array_is_list($payload['permissions'])
-            || $payload['permissions'] !== $permissions) {
-            throw new SecurityFailure('DEPENDENCY_INVALID_RESPONSE');
-        }
-        $cookies = $this->cookies($response);
-        $request->attributes->set('company_auth_cookies', $cookies);
 
-        return new CompanyActor($payload['subject'], $companyId, $payload['membershipId'], $payload['authorizationVersion'], $permissions, $payload['requestId']);
+        if (! is_array($payload)
+            || ($payload['companyId'] ?? null) !== $companyId
+            || ($payload['companyStatus'] ?? null) !== 'active'
+            || ($payload['membershipStatus'] ?? null) !== 'active'
+            || ($payload['authorized'] ?? null) !== true
+            || ! is_string($payload['membershipId'] ?? null)
+            || ! Str::isUuid($payload['membershipId'])
+            || ! is_int($payload['authorizationVersion'] ?? null)
+            || $payload['authorizationVersion'] < 1
+            || ! is_array($payload['permissions'] ?? null)
+            || array_diff($permissions, $payload['permissions']) !== []) {
+            throw new SecurityFailure('COMPANY_ACCESS_DENIED', 403);
+        }
+
+        return new CompanyActor(
+            $userId,
+            $companyId,
+            $payload['membershipId'],
+            $payload['authorizationVersion'],
+            $permissions,
+            $requestId,
+        );
     }
 
-    private function validateConfiguration(): void
+    private function verifyAuthenticatedSession(Request $request, string $cookieName, string $cookie, bool $isRead): string
     {
-        $url = config('company_security.auth_url');
-        $parts = is_string($url) ? parse_url($url) : false;
-        if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
-            || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])
-            || ! in_array($parts['path'] ?? '', ['', '/'], true)) {
+        $target = '/api/internal/v1/identity/validate';
+        $method = $isRead ? 'GET' : 'POST';
+        $body = $isRead ? '' : '{}';
+        $timestamp = (string) now()->timestamp;
+        $nonce = Str::random(32);
+        $key = $this->readSigningKey(config('remote_auth.signing_key_file'));
+        $canonicalRequest = implode("\n", [$method, $target, $timestamp, $nonce, hash('sha256', $body)]);
+        $headers = [
+            'Accept' => 'application/json',
+            'Cookie' => $cookieName.'='.rawurlencode($cookie),
+            'X-Internal-Service' => config('remote_auth.service_name'),
+            'X-Internal-Timestamp' => $timestamp,
+            'X-Internal-Nonce' => $nonce,
+            'X-Internal-Signature' => hash_hmac('sha256', $canonicalRequest, $key),
+        ];
+        if (! $isRead) {
+            $headers['X-XSRF-TOKEN'] = $request->header('X-XSRF-TOKEN');
+        }
+
+        try {
+            $client = $this->httpClient(
+                config('remote_auth.url'),
+                config('remote_auth.ca_certificate_file'),
+                config('remote_auth.client_certificate_file'),
+                config('remote_auth.client_key_file'),
+                $headers,
+                config('remote_auth.connect_timeout_seconds', 0.5),
+                config('remote_auth.timeout_seconds', 2),
+            );
+            $url = rtrim((string) config('remote_auth.url'), '/').$target;
+            $response = $isRead ? $client->get($url) : $client->withBody($body, 'application/json')->post($url);
+        } catch (Throwable) {
+            throw new SecurityFailure('AUTHENTICATION_UNAVAILABLE');
+        }
+
+        $this->rememberSafeAuthenticationCookies($request, $response);
+
+        if ($response->status() === 401) {
+            if (in_array($response->json('error'), [
+                'UNAUTHORIZED_CALLER',
+                'INVALID_REQUEST_SIGNATURE',
+                'MUTUAL_TLS_REQUIRED',
+                'REPLAYED_REQUEST',
+            ], true)) {
+                throw new SecurityFailure('AUTHENTICATION_UNAVAILABLE');
+            }
+
+            throw new SecurityFailure('UNAUTHENTICATED', 401);
+        }
+        if ($response->status() === 419) {
+            throw new SecurityFailure('CSRF_TOKEN_MISMATCH', 419);
+        }
+        if (! $response->successful()) {
+            throw new SecurityFailure('AUTHENTICATION_UNAVAILABLE');
+        }
+
+        $subject = $response->json('subject');
+        if (! is_string($subject) || ! preg_match('/^[1-9][0-9]{0,19}$/D', $subject)) {
+            throw new SecurityFailure('DEPENDENCY_INVALID_RESPONSE');
+        }
+
+        return $subject;
+    }
+
+    private function rememberSafeAuthenticationCookies(Request $request, Response $response): void
+    {
+        $responseHeaders = $response->headers();
+        $setCookieHeaders = $responseHeaders['Set-Cookie'] ?? $responseHeaders['set-cookie'] ?? [];
+        if (is_string($setCookieHeaders)) {
+            $setCookieHeaders = [$setCookieHeaders];
+        }
+        if (! is_array($setCookieHeaders)) {
+            return;
+        }
+
+        $sessionCookieName = (string) config('remote_auth.session_cookie');
+        $safeCookies = [];
+        foreach ($setCookieHeaders as $setCookieHeader) {
+            if (! is_string($setCookieHeader)) {
+                continue;
+            }
+
+            try {
+                $cookie = Cookie::fromString($setCookieHeader);
+            } catch (\InvalidArgumentException) {
+                continue;
+            }
+
+            $isSessionCookie = $cookie->getName() === $sessionCookieName && $cookie->isHttpOnly();
+            $isCsrfCookie = $cookie->getName() === 'XSRF-TOKEN';
+            if ((! $isSessionCookie && ! $isCsrfCookie)
+                || ! $cookie->isSecure()
+                || $cookie->getDomain() !== null
+                || $cookie->getPath() !== '/'
+                || strtolower((string) $cookie->getSameSite()) !== 'lax') {
+                continue;
+            }
+
+            $safeCookies[] = $cookie;
+        }
+
+        if ($safeCookies !== []) {
+            $request->attributes->set('company_auth_cookies', $safeCookies);
+        }
+    }
+
+    /** @param array<string, string> $headers */
+    private function requestCompanyAuthorization(Request $request, string $companyId, string $requestId, string $userId, array $permissions): Response
+    {
+        $target = '/api/internal/v1/companies/'.$companyId.'/authorization';
+        $body = json_encode(['userId' => $userId, 'requiredPermissions' => $permissions], JSON_THROW_ON_ERROR);
+        $timestamp = (string) now()->timestamp;
+        $nonce = Str::random(32);
+        $headers = [
+            'Accept' => 'application/json',
+            'Content-Type' => 'application/json',
+            'X-Internal-Service' => config('company_service.service_name'),
+            'X-Company-ID' => $companyId,
+            'X-Request-ID' => $requestId,
+            'X-Internal-Timestamp' => $timestamp,
+            'X-Internal-Nonce' => $nonce,
+        ];
+        $headers['X-Internal-Signature'] = hash_hmac(
+            'sha256',
+            $this->signature->canonical('POST', $target, $headers, $body),
+            $this->readSigningKey(config('company_service.signing_key_file')),
+        );
+
+        try {
+            $client = $this->httpClient(
+                config('company_service.url'),
+                config('company_service.ca_certificate_file'),
+                config('company_service.client_certificate_file'),
+                config('company_service.client_key_file'),
+                $headers,
+                config('company_service.connect_timeout_seconds'),
+                config('company_service.timeout_seconds'),
+            );
+
+            return $client->withBody($body, 'application/json')
+                ->post(rtrim((string) config('company_service.url'), '/').$target);
+        } catch (Throwable) {
             throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
         }
-        foreach (['ca_certificate_file', 'client_certificate_file', 'client_key_file', 'signing_key_file'] as $setting) {
-            $file = config('company_security.'.$setting);
-            if (! is_string($file) || ! is_file($file) || ! is_readable($file)) {
+    }
+
+    /** @param array<string, string> $headers */
+    private function httpClient(mixed $url, mixed $caFile, mixed $certificateFile, mixed $keyFile, array $headers, mixed $connectTimeout, mixed $timeout): PendingRequest
+    {
+        $parts = is_string($url) ? parse_url($url) : false;
+        if (! is_array($parts) || ($parts['scheme'] ?? null) !== 'https' || empty($parts['host'])
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
+            throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
+        }
+
+        foreach ([$caFile, $certificateFile, $keyFile] as $file) {
+            if (! is_string($file) || ! is_readable($file)) {
                 throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
             }
         }
-        if (strlen((string) file_get_contents(config('company_security.signing_key_file'))) < 32
-            || config('company_security.connect_timeout_seconds') <= 0 || config('company_security.timeout_seconds') <= 0) {
+        if (! is_numeric($connectTimeout) || $connectTimeout <= 0 || ! is_numeric($timeout) || $timeout <= 0) {
             throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
         }
+
+        return Http::withOptions([
+            'verify' => $caFile,
+            'cert' => $certificateFile,
+            'ssl_key' => $keyFile,
+            'connect_timeout' => $connectTimeout,
+            'timeout' => $timeout,
+            'allow_redirects' => false,
+        ])->withHeaders($headers);
     }
 
-    private function rejectResponse(Response $response, mixed $payload, string $requestId): never
+    private function readSigningKey(mixed $keyFile): string
     {
-        $code = is_array($payload) ? ($payload['error']['code'] ?? null) : null;
-        $allowedErrors = [401 => ['UNAUTHENTICATED'], 403 => ['FORBIDDEN', 'COMPANY_ACCESS_DENIED', 'RECENT_AUTHENTICATION_REQUIRED'], 419 => ['CSRF_TOKEN_MISMATCH']];
-        if (is_string($code) && in_array($code, $allowedErrors[$response->status()] ?? [], true)
-            && ($payload['error']['requestId'] ?? null) === $requestId) {
-            throw new SecurityFailure($code, $response->status());
-        }
-        throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
-    }
-
-    /** @return list<Cookie> */
-    private function cookies(Response $response): array
-    {
-        $cookies = [];
-        foreach ($response->toPsrResponse()->getHeader('Set-Cookie') as $header) {
-            try {
-                $cookie = Cookie::fromString($header);
-            } catch (\InvalidArgumentException) {
-                throw new SecurityFailure('DEPENDENCY_INVALID_RESPONSE');
-            }
-            if (! in_array($cookie->getName(), [config('company_security.session_cookie'), 'XSRF-TOKEN'], true)
-                || $cookie->getPath() !== '/' || $cookie->getDomain() !== null || ! $cookie->isSecure()
-                || $cookie->getSameSite() !== 'lax'
-                || ($cookie->getName() === config('company_security.session_cookie') && ! $cookie->isHttpOnly())) {
-                throw new SecurityFailure('DEPENDENCY_INVALID_RESPONSE');
-            }
-            $cookies[] = $cookie;
+        if (! is_string($keyFile) || ! is_readable($keyFile)) {
+            throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
         }
 
-        return $cookies;
+        $signingKey = file_get_contents($keyFile);
+        if (! is_string($signingKey) || strlen($signingKey) < 32) {
+            throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
+        }
+
+        return $signingKey;
     }
 }

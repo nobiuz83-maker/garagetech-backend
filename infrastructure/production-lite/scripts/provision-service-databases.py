@@ -31,6 +31,7 @@ SERVICES = (
     ServiceDatabase("inventory", "vicartech_inventory", "vicartech_inventory"),
     ServiceDatabase("billing", "vicartech_billing", "vicartech_billing"),
     ServiceDatabase("accounting", "vicartech_accounting", "vicartech_accounting"),
+    ServiceDatabase("company", "vicartech_company", "vicartech_company"),
 )
 CONFIGURATION_ROOT = pathlib.Path(os.environ.get("VICARTECH_CONFIG_ROOT", "/etc/vicartech"))
 SECRET_ROOT = CONFIGURATION_ROOT / "secrets" / "database"

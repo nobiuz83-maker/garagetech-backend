@@ -26,9 +26,15 @@ trait CompanyIdentityFixtures
             $filename = $this->companySecurityDirectory.'/'.$setting;
             file_put_contents($filename, str_repeat('k', 48));
             config()->set('company_security.'.$setting, $filename);
+            config()->set('remote_auth.'.$setting, $filename);
+            config()->set('company_service.'.$setting, $filename);
         }
         config()->set('company_security.enabled', true);
         config()->set('company_security.auth_url', 'https://auth-service:8443');
+        config()->set('remote_auth.url', 'https://auth-service:8443');
+        config()->set('remote_auth.service_name', (string) config('company_security.service_name'));
+        config()->set('company_service.url', 'https://company-service:8443');
+        config()->set('company_service.service_name', (string) config('company_security.service_name'));
         DB::table('company_subjects')->insert([
             'company_id' => $this->companyTestId,
             'status' => 'active',
@@ -47,39 +53,33 @@ trait CompanyIdentityFixtures
             ]);
     }
 
-    protected function companyValidationResponse(OutgoingRequest $request): PromiseInterface
+    protected function sessionValidationResponse(): PromiseInterface
     {
-        $requestData = $request->data();
-        $companyHeader = $request->header('X-Company-ID')[0] ?? null;
-        $requestIdHeader = $request->header('X-Request-ID')[0] ?? null;
-        if ($request->method() === 'GET') {
-            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
-            $requiredPermissions = explode(',', (string) ($query['requiredPermissions'] ?? ''));
-            $purpose = $query['purpose'] ?? '';
-        } else {
-            $requiredPermissions = $requestData['requiredPermissions'] ?? [];
-            $purpose = $requestData['purpose'] ?? '';
-        }
+        return Http::response(['subject' => $this->companyTestSubject]);
+    }
 
-        return Http::response([
-            'schemaVersion' => 2,
-            'subject' => $this->companyTestSubject,
-            'companyId' => $companyHeader,
+    protected function companyAuthorizationResponse(OutgoingRequest $request): PromiseInterface
+    {
+        return Http::response(['data' => [
+            'companyId' => $request->header('X-Company-ID')[0] ?? null,
+            'companyStatus' => 'active',
+            'membershipStatus' => 'active',
             'membershipId' => '11111111-1111-4111-8111-111111111111',
             'authorizationVersion' => 1,
-            'permissions' => $requiredPermissions,
-            'purpose' => $purpose,
-            'requestId' => $requestIdHeader,
-            'allowed' => true,
-        ]);
+            'permissions' => $request->data()['requiredPermissions'] ?? [],
+            'authorized' => true,
+        ]]);
     }
 
     protected function fakeCompanyIdentity(?callable $otherRequest = null): void
     {
         Http::swap(new Factory);
         Http::fake(function (OutgoingRequest $request) use ($otherRequest) {
-            if (str_contains($request->url(), '/api/internal/v2/session/validate')) {
-                return $this->companyValidationResponse($request);
+            if (str_contains($request->url(), '/api/internal/v1/identity/validate')) {
+                return $this->sessionValidationResponse();
+            }
+            if (str_contains($request->url(), '/api/internal/v1/companies/')) {
+                return $this->companyAuthorizationResponse($request);
             }
 
             return $otherRequest ? $otherRequest($request) : Http::response([], 404);

@@ -85,12 +85,7 @@ class RemoteIdentityTest extends TestCase
 
     public function test_company_authentication_uses_the_configured_auth_service_cookie_name(): void
     {
-        config()->set('company_security.session_cookie', 'vicartech-test-session');
-        config()->set('company_security.auth_url', 'https://auth-service:8443');
-        config()->set('company_security.ca_certificate_file', $this->configurationDirectory.'/ca');
-        config()->set('company_security.client_certificate_file', $this->configurationDirectory.'/client-cert');
-        config()->set('company_security.client_key_file', $this->configurationDirectory.'/client-key');
-        config()->set('company_security.signing_key_file', $this->configurationDirectory.'/signing-key');
+        config()->set('remote_auth.session_cookie', 'vicartech-test-session');
         $companyId = (string) Str::uuid();
         $requestId = (string) Str::uuid();
         $request = Request::create('/api/v1/clients', 'GET', [], [
@@ -99,9 +94,7 @@ class RemoteIdentityTest extends TestCase
             'HTTP_X_COMPANY_ID' => $companyId,
             'HTTP_X_REQUEST_ID' => $requestId,
         ]);
-        Http::fake(['*' => Http::response([
-            'error' => ['code' => 'UNAUTHENTICATED', 'requestId' => $requestId],
-        ], 401)]);
+        Http::fake(['*' => Http::response(['error' => 'UNAUTHENTICATED'], 401)]);
 
         try {
             app(RemoteCompanyIdentity::class)->verify($request, ['clients.read'], 'resource.read');
@@ -111,6 +104,27 @@ class RemoteIdentityTest extends TestCase
         }
 
         Http::assertSent(fn (OutgoingRequest $outgoingRequest): bool => $outgoingRequest->hasHeader('Cookie', 'vicartech-test-session=test-session-value'));
+    }
+
+    public function test_internal_authentication_failure_is_not_misreported_as_an_expired_browser_session(): void
+    {
+        $companyId = (string) Str::uuid();
+        $requestId = (string) Str::uuid();
+        $request = Request::create('/api/v1/clients', 'GET', [], [
+            'vicartech-auth-session' => 'opaque-session',
+        ], [], [
+            'HTTP_X_COMPANY_ID' => $companyId,
+            'HTTP_X_REQUEST_ID' => $requestId,
+        ]);
+        Http::fake(['*' => Http::response(['error' => 'INVALID_REQUEST_SIGNATURE'], 401)]);
+
+        try {
+            app(RemoteCompanyIdentity::class)->verify($request, ['clients.read'], 'resource.read');
+            $this->fail('A rejected internal signature must not be reported as an expired browser session.');
+        } catch (SecurityFailure $failure) {
+            $this->assertSame('AUTHENTICATION_UNAVAILABLE', $failure->errorCode);
+            $this->assertSame(503, $failure->status);
+        }
     }
 
     public function test_a_write_forwards_the_csrf_token_and_uses_the_write_permission(): void

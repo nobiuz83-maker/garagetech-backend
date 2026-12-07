@@ -29,7 +29,8 @@ trap 'rm -rf "$temporary_directory"' EXIT
 age --decrypt --identity "$identity_file" --output "$temporary_directory/backup.tar.gz" "$backup_file"
 tar -tzf "$temporary_directory/backup.tar.gz" > "$temporary_directory/archive-files.txt"
 for expected_dump in vicartech_auth.sql vicartech_clients.sql vicartech_appointments.sql \
-  vicartech_interventions.sql vicartech_inventory.sql vicartech_billing.sql vicartech_accounting.sql; do
+  vicartech_interventions.sql vicartech_inventory.sql vicartech_billing.sql vicartech_accounting.sql \
+  vicartech_company.sql; do
   if ! grep -qx "$expected_dump" "$temporary_directory/archive-files.txt"; then
     echo "The encrypted archive is missing a database dump; restore cancelled." >&2
     exit 1
@@ -45,7 +46,7 @@ for volume_name in vicartech_production_appointments_documents vicartech_product
 done
 tar -xzf "$temporary_directory/backup.tar.gz" -C "$temporary_directory"
 
-application_services=(auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service appointments-notification-worker appointments-scheduler)
+application_services=(auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service company-service appointments-notification-worker appointments-scheduler)
 for application_service in "${application_services[@]}"; do
   if [[ -n "$(compose ps -q "$application_service")" ]]; then
     echo "Application service $application_service is running; stop the full application stack before restore." >&2
@@ -54,9 +55,9 @@ for application_service in "${application_services[@]}"; do
 done
 
 compose up -d --wait database-auth database-clients database-appointments \
-  database-interventions database-inventory database-billing database-accounting
+  database-interventions database-inventory database-billing database-accounting database-company
 
-database_services=(auth clients appointments interventions inventory billing accounting)
+database_services=(auth clients appointments interventions inventory billing accounting company)
 for database_service in "${database_services[@]}"; do
   container_status="$(compose ps --format json "database-${database_service}" | python3 -c 'import json,sys; rows=[json.loads(line) for line in sys.stdin if line.strip()]; print(rows[0].get("State", "") if rows else "")')"
   if [[ "$container_status" != *running* ]]; then
