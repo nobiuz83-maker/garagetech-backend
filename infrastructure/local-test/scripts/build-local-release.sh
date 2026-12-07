@@ -107,7 +107,7 @@ verify_pull_request_ci() {
   [[ "$actual_commit" == $'develop\t'"$fix_branch"$'\t'"$expected_commit" ]] \
     || fail "PR #$pull_request in $repository does not target develop at the exact release source commit."
   run_id="$(runuser -u "$github_actor" -- gh run list --repo "$repository" --workflow ci.yml \
-    --branch "$fix_branch" --limit 100 --json databaseId,headSha,event \
+    --limit 100 --json databaseId,headSha,event \
     --jq '[.[] | select(.headSha == "'"$expected_commit"'" and .event == "pull_request")] | .[0].databaseId // empty')" \
     || fail "Unable to find the PR CI run for #$pull_request in $repository."
   [[ -n "$run_id" ]] || fail "No pull_request CI run exists for commit $expected_commit in $repository."
