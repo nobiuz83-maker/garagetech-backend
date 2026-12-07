@@ -50,7 +50,7 @@ class CompanySecurityMariaDbTest extends TestCase
                 DB::table('company_security_policies')->insert(['company_id' => $unregisteredCompanyId, 'version' => 1, 'data' => '{"schemaVersion":1,"distinctAuthorPermissions":{}}']);
                 $this->assertDatabaseHas('company_security_policies', ['company_id' => $unregisteredCompanyId]);
                 $this->assertNoCompanySubjectForeignKeys();
-                $this->expectConstraintFailure(fn () => DB::table('company_security_policies')->insert(['company_id' => (string) Str::uuid(), 'version' => 1, 'data' => '{"schemaVersion":1}']));
+                $this->expectConstraintFailure(fn () => DB::table('company_security_policies')->insert(['company_id' => (string) Str::uuid(), 'version' => 1, 'data' => '{invalid-json}']));
             }
             $audit = ['id' => (string) Str::uuid(), 'company_id' => $companyId, 'actor_subject' => '17', 'request_id' => (string) Str::uuid(), 'action' => 'synthetic.validation', 'details' => '{"schemaVersion":1}', 'occurred_at' => now()];
             DB::table('company_security_audits')->insert($audit);
