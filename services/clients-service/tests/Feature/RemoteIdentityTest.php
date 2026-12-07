@@ -4,7 +4,7 @@ namespace Tests\Feature;
 
 use Tests\TestCase;
 
-final class RetiredAuthCompanyAuthorizationTest extends TestCase
+final class RemoteIdentityTest extends TestCase
 {
     public function test_authservice_no_longer_exposes_the_legacy_static_permission_probe(): void
     {
