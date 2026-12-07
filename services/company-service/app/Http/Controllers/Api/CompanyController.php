@@ -5,10 +5,12 @@ namespace App\Http\Controllers\Api;
 use App\Auth\SecurityFailure;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreCompanyRequest;
+use App\Http\Requests\UpdateCompanyAuthorizationPolicyRequest;
 use App\Http\Requests\UpdateCompanyRequest;
 use App\Http\Resources\CompanyResource;
 use App\Models\Company;
 use App\Policies\CompanyPolicy;
+use App\Services\CompanyAuthorizationPolicyService;
 use App\Services\CompanyManagementService;
 use App\Services\CompanyPermissionService;
 use Illuminate\Http\JsonResponse;
@@ -21,6 +23,7 @@ final class CompanyController extends Controller
         private CompanyManagementService $companies,
         private CompanyPolicy $policy,
         private CompanyPermissionService $permissions,
+        private CompanyAuthorizationPolicyService $authorizationPolicies,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -66,6 +69,30 @@ final class CompanyController extends Controller
             'authorizationVersion' => $authorization['authorizationVersion'],
             'permissions' => $this->permissions->resolvePermissions($authorization['membershipId']),
         ]]);
+    }
+
+    public function authorizationPolicy(Request $request, string $companyId): JsonResponse
+    {
+        $company = Company::query()->findOrFail($companyId);
+        $this->policy->authorize($this->userId($request), $company, 'identity.companies.read');
+
+        return response()->json(['data' => $this->authorizationPolicies->resolve($companyId)]);
+    }
+
+    public function updateAuthorizationPolicy(UpdateCompanyAuthorizationPolicyRequest $request, string $companyId): JsonResponse
+    {
+        $company = Company::query()->findOrFail($companyId);
+        $this->policy->authorize($this->userId($request), $company, 'identity.companies.manage');
+        $validated = $request->validated();
+        $authorizationPolicy = $this->authorizationPolicies->update(
+            $companyId,
+            $validated['expectedVersion'],
+            $validated['distinctAuthorPermissions'],
+            $this->userId($request),
+            (string) $request->header('X-Request-ID'),
+        );
+
+        return response()->json(['data' => $authorizationPolicy]);
     }
 
     public function update(UpdateCompanyRequest $request, string $companyId): JsonResponse

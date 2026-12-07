@@ -227,10 +227,10 @@ class CompanySecurityTest extends TestCase
         $actor = new CompanyActor('17', $this->companyId, (string) Str::uuid(), 1, [$permission], $this->requestId);
         $authorization = app(SensitiveOperationAuthorization::class);
         $authorization->authorize($actor, $permission, '17');
-        config()->set('company_security.distinct_author_permissions', [$permission => true]);
-        $authorization->authorize($actor, $permission, '18');
+        $actorWithSeparationPolicy = new CompanyActor('17', $this->companyId, $actor->membershipId, 1, [$permission], $this->requestId, [$permission => true]);
+        $authorization->authorize($actorWithSeparationPolicy, $permission, '18');
         try {
-            $authorization->authorize($actor, $permission, '17');
+            $authorization->authorize($actorWithSeparationPolicy, $permission, '17');
             $this->fail('An author cannot approve its own operation when separation is required.');
         } catch (SecurityFailure $failure) {
             $this->assertSame('SEPARATION_OF_DUTIES_REQUIRED', $failure->errorCode);
@@ -242,8 +242,7 @@ class CompanySecurityTest extends TestCase
     {
         $permission = $this->writePermission();
         $actor = new CompanyActor('17', $this->companyId, (string) Str::uuid(), 1, [$permission], $this->requestId);
-        DB::table('company_security_policies')->insert(['company_id' => $this->companyId, 'version' => 1,
-            'data' => json_encode(['schemaVersion' => 1, 'distinctAuthorPermissions' => [$permission => true]])]);
+        $actor = new CompanyActor('17', $this->companyId, (string) Str::uuid(), 1, [$permission], $this->requestId, [$permission => true]);
         $authorization = app(SensitiveOperationAuthorization::class);
         try {
             $authorization->authorize($actor, $permission, '17');
@@ -252,7 +251,6 @@ class CompanySecurityTest extends TestCase
             $this->assertSame(403, $failure->status);
         }
         $otherCompany = (string) Str::uuid();
-        DB::table('company_subjects')->insert(['company_id' => $otherCompany, 'status' => 'active', 'directory_version' => 1]);
         $otherActor = new CompanyActor('17', $otherCompany, (string) Str::uuid(), 1, [$permission], $this->requestId);
         $authorization->authorize($otherActor, $permission, '17');
         $this->assertDatabaseHas('company_security_audits', ['company_id' => $otherCompany, 'action' => 'sensitive.authorization.granted']);
@@ -286,9 +284,7 @@ class CompanySecurityTest extends TestCase
     public function test_malformed_company_security_policy_refuses_sensitive_operations(): void
     {
         $permission = $this->writePermission();
-        DB::table('company_security_policies')->insert(['company_id' => $this->companyId, 'version' => 1,
-            'data' => json_encode(['schemaVersion' => 1, 'distinctAuthorPermissions' => ['unknown.permission' => true]])]);
-        $actor = new CompanyActor('17', $this->companyId, (string) Str::uuid(), 1, [$permission], $this->requestId);
+        $actor = new CompanyActor('17', $this->companyId, (string) Str::uuid(), 1, [$permission], $this->requestId, ['unknown.permission' => true]);
         $this->expectException(SecurityFailure::class);
         app(SensitiveOperationAuthorization::class)->authorize($actor, $permission, '18');
     }
@@ -343,6 +339,7 @@ class CompanySecurityTest extends TestCase
                 'membershipId' => $legacyIdentity['membershipId'] ?? 'd96fc044-eeb5-4a26-876c-c20635cb5387',
                 'authorizationVersion' => $legacyIdentity['authorizationVersion'] ?? 1,
                 'permissions' => $legacyIdentity['permissions'] ?? [$this->prefix.'.read'],
+                'authorizationPolicy' => $legacyIdentity['authorizationPolicy'] ?? ['version' => 1, 'distinctAuthorPermissions' => []],
                 'authorized' => $legacyIdentity['allowed'] ?? true,
                 'companyStatus' => $legacyIdentity['companyStatus'] ?? 'active',
                 'membershipStatus' => $legacyIdentity['membershipStatus'] ?? 'active',
@@ -374,6 +371,7 @@ class CompanySecurityTest extends TestCase
             'membershipId' => 'd96fc044-eeb5-4a26-876c-c20635cb5387',
             'authorizationVersion' => 1,
             'permissions' => [$this->prefix.'.read'],
+            'authorizationPolicy' => ['version' => 1, 'distinctAuthorPermissions' => []],
             'authorized' => true,
         ];
     }

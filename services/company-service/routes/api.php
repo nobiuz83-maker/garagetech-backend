@@ -14,6 +14,8 @@ Route::middleware('company.boundary')->prefix('v1')->group(function (): void {
     Route::post('companies', [CompanyController::class, 'store']);
     Route::get('companies/{companyId}', [CompanyController::class, 'show']);
     Route::get('companies/{companyId}/permissions', [CompanyController::class, 'permissions']);
+    Route::get('companies/{companyId}/authorization-policy', [CompanyController::class, 'authorizationPolicy']);
+    Route::put('companies/{companyId}/authorization-policy', [CompanyController::class, 'updateAuthorizationPolicy']);
     Route::patch('companies/{companyId}', [CompanyController::class, 'update']);
     Route::delete('companies/{companyId}', [CompanyController::class, 'destroy']);
     Route::post('companies/{companyId}/archive', [CompanyController::class, 'archive']);

@@ -201,6 +201,7 @@ final class InterventionReadApiTest extends TestCase
                 'membershipId' => '11111111-1111-4111-8111-111111111111',
                 'authorizationVersion' => 1,
                 'permissions' => $request->data()['requiredPermissions'] ?? [],
+                'authorizationPolicy' => ['version' => 1, 'distinctAuthorPermissions' => []],
                 'authorized' => true,
             ]]);
         }

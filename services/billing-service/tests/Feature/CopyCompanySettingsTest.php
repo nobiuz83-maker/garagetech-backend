@@ -29,10 +29,6 @@ final class CopyCompanySettingsTest extends TestCase
             'profile' => json_encode(['tradeName' => 'ViCarTech', 'city' => 'Québec'], JSON_THROW_ON_ERROR),
             'logo_data' => 'c21hbGw=', 'logo_mime' => 'image/png', 'created_at' => now(), 'updated_at' => now(),
         ];
-        DB::table('company_subjects')->insert([
-            ['company_id' => $sourceCompanyId, 'status' => 'active', 'directory_version' => 1],
-            ['company_id' => $targetCompanyId, 'status' => 'active', 'directory_version' => 1],
-        ]);
         DB::table('company_commercial_settings')->insert($sourceSettings);
 
         $this->artisan('billing:copy-company-settings', [
@@ -50,10 +46,6 @@ final class CopyCompanySettingsTest extends TestCase
     {
         $sourceCompanyId = (string) Str::uuid();
         $targetCompanyId = (string) Str::uuid();
-        DB::table('company_subjects')->insert([
-            ['company_id' => $sourceCompanyId, 'status' => 'active', 'directory_version' => 1],
-            ['company_id' => $targetCompanyId, 'status' => 'active', 'directory_version' => 1],
-        ]);
         DB::table('company_commercial_settings')->insert([
             'company_id' => $sourceCompanyId, 'version' => 1, 'legal_form' => 'sole_proprietorship',
             'gst_registered' => 0, 'qst_registered' => 0, 'gst_rate' => 5000, 'qst_rate' => 9975,

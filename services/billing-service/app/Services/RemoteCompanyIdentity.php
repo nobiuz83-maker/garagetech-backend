@@ -57,7 +57,8 @@ final class RemoteCompanyIdentity
             || ! is_int($payload['authorizationVersion'] ?? null)
             || $payload['authorizationVersion'] < 1
             || ! is_array($payload['permissions'] ?? null)
-            || array_diff($permissions, $payload['permissions']) !== []) {
+            || array_diff($permissions, $payload['permissions']) !== []
+            || ! $this->hasValidAuthorizationPolicy($payload['authorizationPolicy'] ?? null)) {
             throw new SecurityFailure('COMPANY_ACCESS_DENIED', 403);
         }
 
@@ -68,7 +69,28 @@ final class RemoteCompanyIdentity
             $payload['authorizationVersion'],
             $permissions,
             $requestId,
+            $payload['authorizationPolicy']['distinctAuthorPermissions'],
         );
+    }
+
+    private function hasValidAuthorizationPolicy(mixed $authorizationPolicy): bool
+    {
+        if (! is_array($authorizationPolicy)
+            || array_keys($authorizationPolicy) !== ['version', 'distinctAuthorPermissions']
+            || ! is_int($authorizationPolicy['version'] ?? null)
+            || $authorizationPolicy['version'] < 1
+            || ! is_array($authorizationPolicy['distinctAuthorPermissions'] ?? null)) {
+            return false;
+        }
+
+        foreach ($authorizationPolicy['distinctAuthorPermissions'] as $permission => $isRequired) {
+            if (! is_string($permission) || ! str_starts_with($permission, config('company_security.permission_prefix').'.')
+                || ! is_bool($isRequired)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function verifyAuthenticatedSession(Request $request, string $cookieName, string $cookie, bool $isRead): string

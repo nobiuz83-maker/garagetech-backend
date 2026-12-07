@@ -57,6 +57,19 @@ final class InternalCompanyAuthorizationTest extends TestCase
             'role_id' => 'owner',
             'revoked_at' => null,
         ]);
+        DB::table('company_authorization_policies')->insert([
+            'company_id' => $company->id,
+            'version' => 4,
+            'data' => json_encode([
+                'schemaVersion' => 1,
+                'distinctAuthorPermissions' => [
+                    'clients.write' => true,
+                    'billing.invoices.issue' => true,
+                ],
+            ], JSON_THROW_ON_ERROR),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
         $authorizedResponse = $this->requestAuthorization($company->id, $requestPayload);
 
@@ -64,6 +77,11 @@ final class InternalCompanyAuthorizationTest extends TestCase
             ->assertJsonPath('data.membershipStatus', 'active')
             ->assertJsonPath('data.membershipId', $membership->id)
             ->assertJsonPath('data.authorized', true);
+        $authorizedResponse->assertJsonPath('data.authorizationPolicy.version', 4);
+        $this->assertSame(
+            ['clients.write' => true],
+            $authorizedResponse->json('data.authorizationPolicy.distinctAuthorPermissions'),
+        );
         $this->assertContains('clients.read', $authorizedResponse->json('data.permissions'));
     }
 

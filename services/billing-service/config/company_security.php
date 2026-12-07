@@ -20,5 +20,4 @@ return [
             'capabilities' => ['billing.invoice.check'],
         ],
     ],
-    'distinct_author_permissions' => [],
 ];

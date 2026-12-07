@@ -39,11 +39,6 @@ final class CopyCompanySettings extends Command
                 if ($source === null || (json_decode($source->profile, true, 512, JSON_THROW_ON_ERROR)['tradeName'] ?? null) !== $expectedTradeName) {
                     throw new RuntimeException('The source settings do not match the verified ViCarTech trade name.');
                 }
-                $targetCompany = DB::table('company_subjects')->where('company_id', $targetCompanyId)->lockForUpdate()->first();
-                if ($targetCompany === null || $targetCompany->status !== 'active') {
-                    throw new RuntimeException('The target company projection is not active in BillingService.');
-                }
-
                 $target = DB::table('company_commercial_settings')->where('company_id', $targetCompanyId)->lockForUpdate()->first();
                 $values = [
                     'version' => $source->version,

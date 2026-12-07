@@ -6,6 +6,7 @@ use App\Auth\SecurityFailure;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\InternalCompanyAuthorizationRequest;
 use App\Models\Company;
+use App\Services\CompanyAuthorizationPolicyService;
 use App\Services\CompanyPermissionService;
 use Illuminate\Http\JsonResponse;
 
@@ -15,6 +16,7 @@ final class CompanyAuthorizationController extends Controller
         InternalCompanyAuthorizationRequest $request,
         string $companyId,
         CompanyPermissionService $permissions,
+        CompanyAuthorizationPolicyService $authorizationPolicies,
     ): JsonResponse {
         if ($request->header('X-Company-ID') !== $companyId) {
             throw new SecurityFailure('COMPANY_CONTEXT_MISMATCH', 400);
@@ -31,6 +33,7 @@ final class CompanyAuthorizationController extends Controller
         $companyIsActive = $company->status === 'active';
         $membershipIsActive = $membership?->status === 'active';
         $requiredPermissions = $request->validated('requiredPermissions');
+        $permissionPrefix = explode('.', $requiredPermissions[0], 2)[0];
         $isAuthorized = $companyIsActive && $membershipIsActive
             && array_diff($requiredPermissions, $permissionsForMember) === [];
 
@@ -43,6 +46,7 @@ final class CompanyAuthorizationController extends Controller
                 'authorized' => $isAuthorized,
                 'permissions' => $permissionsForMember,
                 'authorizationVersion' => $company->authorization_version,
+                'authorizationPolicy' => $authorizationPolicies->resolve($companyId, $permissionPrefix),
             ],
         ]);
     }

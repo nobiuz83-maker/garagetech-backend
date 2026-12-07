@@ -132,6 +132,60 @@ final class CompanyApiTest extends TestCase
         $this->getJson('/api/v1/companies')->assertJsonPath('data.0.id', $companyId);
     }
 
+    public function test_company_owner_can_update_security_policy_with_version_control(): void
+    {
+        $companyResponse = $this->withHeader('Idempotency-Key', (string) Str::uuid())
+            ->postJson('/api/v1/companies', ['displayName' => 'Garage politiques'])
+            ->assertCreated();
+        $companyId = $companyResponse->json('data.id');
+
+        $this->getJson('/api/v1/companies/'.$companyId.'/authorization-policy')
+            ->assertOk()
+            ->assertExactJson(['data' => ['version' => 1, 'distinctAuthorPermissions' => []]]);
+
+        $policyPayload = [
+            'expectedVersion' => 1,
+            'schemaVersion' => 1,
+            'distinctAuthorPermissions' => ['billing.invoices.issue' => true],
+        ];
+        $updatedPolicyResponse = $this->putJson('/api/v1/companies/'.$companyId.'/authorization-policy', $policyPayload)
+            ->assertOk()
+            ->assertJsonPath('data.version', 2);
+        $this->assertSame(['billing.invoices.issue' => true], $updatedPolicyResponse->json('data.distinctAuthorPermissions'));
+        $this->assertDatabaseHas('company_security_audits', [
+            'company_id' => $companyId,
+            'actor_user_id' => $this->authenticatedUserId,
+            'action' => 'company.authorization_policy.updated',
+        ]);
+
+        $this->putJson('/api/v1/companies/'.$companyId.'/authorization-policy', $policyPayload)
+            ->assertStatus(409)
+            ->assertJsonPath('error.code', 'POLICY_VERSION_CONFLICT');
+        $persistedPolicyResponse = $this->getJson('/api/v1/companies/'.$companyId.'/authorization-policy')
+            ->assertJsonPath('data.version', 2);
+        $this->assertSame(['billing.invoices.issue' => true], $persistedPolicyResponse->json('data.distinctAuthorPermissions'));
+    }
+
+    public function test_company_security_policy_rejects_non_mutating_or_unknown_permissions(): void
+    {
+        $companyResponse = $this->withHeader('Idempotency-Key', (string) Str::uuid())
+            ->postJson('/api/v1/companies', ['displayName' => 'Garage validation'])
+            ->assertCreated();
+        $companyId = $companyResponse->json('data.id');
+
+        $this->putJson('/api/v1/companies/'.$companyId.'/authorization-policy', [
+            'expectedVersion' => 1,
+            'schemaVersion' => 1,
+            'distinctAuthorPermissions' => ['clients.read' => true],
+        ])->assertUnprocessable();
+        $this->putJson('/api/v1/companies/'.$companyId.'/authorization-policy', [
+            'expectedVersion' => 1,
+            'schemaVersion' => 1,
+            'distinctAuthorPermissions' => ['unknown.permission' => true],
+        ])->assertUnprocessable();
+        $this->assertDatabaseMissing('company_authorization_policies', ['company_id' => $companyId]);
+    }
+
     public function test_company_updates_reject_undeclared_json_properties(): void
     {
         $response = $this->withHeader('Idempotency-Key', (string) Str::uuid())

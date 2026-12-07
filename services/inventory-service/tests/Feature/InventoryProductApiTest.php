@@ -59,6 +59,7 @@ final class InventoryProductApiTest extends TestCase
                 'membershipId' => (string) Str::uuid(),
                 'authorizationVersion' => 1,
                 'permissions' => $request->data()['requiredPermissions'] ?? [],
+                'authorizationPolicy' => ['version' => 1, 'distinctAuthorPermissions' => []],
                 'authorized' => true,
             ]]);
         });

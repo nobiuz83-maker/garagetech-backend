@@ -13,6 +13,9 @@ readonly auth_key_permission_validator="$script_directory/validate-local-auth-ke
 readonly service_names=(auth clients appointments interventions inventory billing accounting company)
 backend_root=""
 frontend_build=""
+readonly backend_repository="nobiuz83-maker/garagetech-backend"
+readonly frontend_repository="nobiuz83-maker/garagetech-frontend"
+readonly fix_branch="fix/company-service-architecture"
 
 fail() {
   printf 'LOCAL-TEST release build stopped: %s\n' "$1" >&2
@@ -43,14 +46,93 @@ done
 [[ "$(id -u)" -eq 0 ]] || fail "Run this release build with sudo after the frontend build succeeds."
 [[ -n "$backend_root" && -d "$backend_root" ]] || usage
 [[ -n "$frontend_build" && -d "$frontend_build" && -f "$frontend_build/index.html" ]] || fail "A completed React build with index.html is required."
+backend_root="$(realpath "$backend_root")"
 frontend_build="$(realpath "$frontend_build")"
 frontend_source_root="$(git -C "$(dirname "$frontend_build")" rev-parse --show-toplevel 2>/dev/null || true)"
-[[ "$frontend_source_root" == "/home/vitalie/Projects/garagetech-frontend" \
-  && "$frontend_build" == "$frontend_source_root/dist" ]] \
-  || fail "LOCAL-TEST releases must use dist from the official garagetech-frontend repository."
+[[ -n "$frontend_source_root" && "$frontend_build" == "$frontend_source_root/dist" ]] \
+  || fail "The frontend build must be dist from a Git worktree of the official frontend repository."
+[[ "$(git -C "$backend_root" rev-parse --show-toplevel 2>/dev/null || true)" == "$backend_root" ]] \
+  || fail "The backend root must be the root of a Git worktree."
+backend_origin="$(git -C "$backend_root" remote get-url origin 2>/dev/null || true)"
+frontend_origin="$(git -C "$frontend_source_root" remote get-url origin 2>/dev/null || true)"
+[[ "$backend_origin" == "git@github.com:$backend_repository.git" \
+  || "$backend_origin" == "https://github.com/$backend_repository.git" ]] \
+  || fail "The backend worktree does not use the official ViCarTech repository."
+[[ "$frontend_origin" == "git@github.com:$frontend_repository.git" \
+  || "$frontend_origin" == "https://github.com/$frontend_repository.git" ]] \
+  || fail "The frontend worktree does not use the official ViCarTech repository."
+for source_root in "$backend_root" "$frontend_source_root"; do
+  [[ "$(git -C "$source_root" branch --show-current)" == "$fix_branch" ]] \
+    || fail "Both release sources must use $fix_branch."
+  [[ -z "$(git -C "$source_root" status --porcelain=v1 --untracked-files=all)" ]] \
+    || fail "Release sources must be clean Git worktrees."
+  source_commit="$(git -C "$source_root" rev-parse HEAD)"
+  remote_commit="$(git -C "$source_root" rev-parse "origin/$fix_branch" 2>/dev/null || true)"
+  [[ "$source_commit" == "$remote_commit" ]] \
+    || fail "Each release source must match its pushed origin/$fix_branch commit."
+done
+backend_commit="$(git -C "$backend_root" rev-parse HEAD)"
+frontend_commit="$(git -C "$frontend_source_root" rev-parse HEAD)"
+[[ -f "$frontend_build/.vicartech-source.json" && ! -L "$frontend_build/.vicartech-source.json" ]] \
+  || fail "The frontend build provenance marker is missing or is a symbolic link."
+python3 - "$frontend_build/.vicartech-source.json" "$frontend_repository" "$fix_branch" "$frontend_commit" <<'PY'
+import json
+import pathlib
+import sys
+
+source = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+expected = {"repository": sys.argv[2], "branch": sys.argv[3], "commit": sys.argv[4]}
+if any(source.get(key) != value for key, value in expected.items()):
+    raise SystemExit("The frontend build provenance does not match its clean FIX worktree.")
+PY
 [[ -f "$frontend_source_root/config/local-test/.env.local-test" \
   && ! -L "$frontend_source_root/config/local-test/.env.local-test" ]] \
   || fail "The dedicated frontend .env.local-test configuration is missing or is a symbolic link."
+github_actor="${SUDO_USER:-}"
+[[ -n "$github_actor" ]] || fail "Run with sudo from the authenticated GitHub CLI user's session (SUDO_USER is required)."
+command -v gh >/dev/null || fail "GitHub CLI is required to verify pull request and CI provenance."
+verify_pull_request_ci() {
+  local repository="$1"
+  local pull_request="$2"
+  local expected_commit="$3"
+  local actual_commit
+  local run_id
+  local jobs
+  local required_check
+  local check_status
+  local -a required_checks
+
+  actual_commit="$(runuser -u "$github_actor" -- gh pr view "$pull_request" --repo "$repository" --json baseRefName,headRefName,commits --jq '[.baseRefName, .headRefName, .commits[-1].oid] | @tsv')" \
+    || fail "Unable to read PR #$pull_request in $repository as $github_actor."
+  [[ "$actual_commit" == $'develop\t'"$fix_branch"$'\t'"$expected_commit" ]] \
+    || fail "PR #$pull_request in $repository does not target develop at the exact release source commit."
+  run_id="$(runuser -u "$github_actor" -- gh run list --repo "$repository" --workflow ci.yml \
+    --branch "$fix_branch" --limit 100 --json databaseId,headSha,event \
+    --jq '[.[] | select(.headSha == "'"$expected_commit"'" and .event == "pull_request")] | .[0].databaseId // empty')" \
+    || fail "Unable to find the PR CI run for #$pull_request in $repository."
+  [[ -n "$run_id" ]] || fail "No pull_request CI run exists for commit $expected_commit in $repository."
+  jobs="$(runuser -u "$github_actor" -- gh run view "$run_id" --repo "$repository" --json jobs \
+    --jq '.jobs[] | [.name, .conclusion] | @tsv')" \
+    || fail "Unable to read CI jobs for run $run_id in $repository."
+  if [[ "$repository" == "$backend_repository" ]]; then
+    required_checks=('Resolve promotion target' 'Gitleaks secret scan')
+    for component in root auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service company-service; do
+      required_checks+=("Composer validation ($component)" "Laravel tests ($component)" "Security tests ($component)")
+    done
+    for component in auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service company-service; do
+      required_checks+=("MariaDB migration and integration tests ($component)")
+    done
+  else
+    required_checks=('TypeScript, tests, lint, and production build')
+  fi
+  for required_check in "${required_checks[@]}"; do
+    check_status="$(awk -F '\t' -v check_name="$required_check" '$1 == check_name && $2 == "success" { found = 1 } END { print found ? "SUCCESS" : "MISSING" }' <<<"$jobs")"
+    [[ "$check_status" == "SUCCESS" ]] \
+      || fail "Required check '$required_check' is not successful for PR #$pull_request in $repository."
+  done
+}
+verify_pull_request_ci "$backend_repository" 29 "$backend_commit"
+verify_pull_request_ci "$frontend_repository" 5 "$frontend_commit"
 [[ -d "$application_root/shared/storage" && -d "$configuration_root/services" ]] \
   || fail "Create LOCAL-TEST users, persistent storage, databases, and service environments first."
 command -v composer >/dev/null || fail "Composer is required to install locked Laravel dependencies."
@@ -134,6 +216,9 @@ for service_name in "${service_names[@]}"; do
   chown -R "$service_account:$service_account" "$service_stage"
 done
 
+printf '%s\n' "$backend_commit" > "$release_stage/backend-source-head.txt"
+printf '%s\n' "$frontend_commit" > "$release_stage/frontend-source-head.txt"
+
 bash "$permission_validator" preflight "$release_stage"
 
 for service_name in "${service_names[@]}"; do
@@ -209,8 +294,6 @@ PY
   fail "Release path $release_directory already exists without a complete validated marker; it was preserved and will not be reused."
 fi
 
-git -C "$backend_root" rev-parse HEAD > "$release_stage/backend-source-head.txt"
-git -C "$(dirname "$frontend_build")" rev-parse HEAD > "$release_stage/frontend-source-head.txt"
 printf '%s\n' "$release_id" > "$release_stage/.vicartech-release-building"
 python3 - "$release_stage/release-manifest.json" "$release_id" <<'PY'
 import json
@@ -222,6 +305,15 @@ manifest = {
     "environment": "local-test",
     "artifactId": sys.argv[2],
     "companyContext": "dynamic",
+    "backendRepository": "nobiuz83-maker/garagetech-backend",
+    "backendBranch": "fix/company-service-architecture",
+    "backendCommit": pathlib.Path(sys.argv[1]).parent.joinpath("backend-source-head.txt").read_text(encoding="utf-8").strip(),
+    "backendPullRequest": 29,
+    "frontendRepository": "nobiuz83-maker/garagetech-frontend",
+    "frontendBranch": "fix/company-service-architecture",
+    "frontendCommit": pathlib.Path(sys.argv[1]).parent.joinpath("frontend-source-head.txt").read_text(encoding="utf-8").strip(),
+    "frontendPullRequest": 5,
+    "ciVerified": True,
     "createdAt": datetime.now(timezone.utc).isoformat(),
     "databaseMigrationsApplied": False,
 }

@@ -81,6 +81,7 @@ while (true) {
             'membershipId' => 'd96fc044-eeb5-4a26-876c-c20635cb5387',
             'authorizationVersion' => 1,
             'permissions' => $input['requiredPermissions'],
+            'authorizationPolicy' => ['version' => 1, 'distinctAuthorPermissions' => []],
             'authorized' => true,
         ]];
     } else {

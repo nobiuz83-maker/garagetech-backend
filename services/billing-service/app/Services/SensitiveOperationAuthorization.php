@@ -4,8 +4,6 @@ namespace App\Services;
 
 use App\Auth\CompanyActor;
 use App\Auth\SecurityFailure;
-use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 
 final class SensitiveOperationAuthorization
 {
@@ -16,27 +14,17 @@ final class SensitiveOperationAuthorization
         if (! $actor->allows($permission)) {
             throw new SecurityFailure('FORBIDDEN', 403);
         }
-        // preparedBy must come from the locked source record, never from a request field.
-        $distinctAuthorRequired = config('company_security.distinct_author_permissions')[$permission] ?? false;
-        try {
-            $policy = DB::table('company_security_policies')->where('company_id', $actor->companyId)->first();
-        } catch (QueryException) {
-            throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
-        }
-        if ($policy !== null) {
-            $data = json_decode($policy->data, true);
-            if (! is_array($data) || count($data) !== 2 || (int) $policy->version < 1 || ($data['schemaVersion'] ?? null) !== 1 || ! is_array($data['distinctAuthorPermissions'] ?? null)) {
+        $permissionCatalog = config('company_permissions.permissions');
+        foreach ($actor->distinctAuthorPermissions as $policyPermission => $isRequired) {
+            if (! is_string($policyPermission) || ! isset($permissionCatalog[$policyPermission])
+                || ! $permissionCatalog[$policyPermission]['mutating']
+                || ! str_starts_with($policyPermission, config('company_security.permission_prefix').'.')
+                || ! is_bool($isRequired)) {
                 throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
             }
-            $catalog = config('company_permissions.permissions');
-            foreach ($data['distinctAuthorPermissions'] as $policyPermission => $required) {
-                if (! is_string($policyPermission) || ! isset($catalog[$policyPermission]) || ! $catalog[$policyPermission]['mutating']
-                    || ! str_starts_with($policyPermission, config('company_security.permission_prefix').'.') || ! is_bool($required)) {
-                    throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
-                }
-            }
-            $distinctAuthorRequired = $data['distinctAuthorPermissions'][$permission] ?? $distinctAuthorRequired;
         }
+        // preparedBy must come from the locked source record, never from a request field.
+        $distinctAuthorRequired = $actor->distinctAuthorPermissions[$permission] ?? false;
         if (! is_bool($distinctAuthorRequired)) {
             throw new SecurityFailure('AUTHORIZATION_UNAVAILABLE');
         }
