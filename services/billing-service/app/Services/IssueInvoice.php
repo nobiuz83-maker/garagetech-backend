@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 final class IssueInvoice
 {
     public function __construct(private InvoiceCalculation $calculation) {}
+
     /**
      * The intervention reference must already have been verified with its owning service.
      * Rates are expressed in hundred-thousandths (5% = 5000, 9.975% = 9975).
@@ -19,10 +20,6 @@ final class IssueInvoice
     public function issue(CompanyActor $actor, string $invoiceId, string $interventionId, int $subtotalCents, int $gstRate, int $qstRate, array $snapshot): array
     {
         return DB::transaction(function () use ($actor, $invoiceId, $interventionId, $subtotalCents, $gstRate, $qstRate, $snapshot): array {
-            $company = DB::table('company_subjects')->where('company_id', $actor->companyId)->lockForUpdate()->first();
-            if ($company === null || $company->status !== 'active') {
-                throw new SecurityFailure('MIGRATION_NOT_READY');
-            }
             if (! DB::table('billing_intervention_references')->where('company_id', $actor->companyId)->where('intervention_id', $interventionId)->exists()) {
                 throw new SecurityFailure('INTERVENTION_REFERENCE_REQUIRED', 422);
             }

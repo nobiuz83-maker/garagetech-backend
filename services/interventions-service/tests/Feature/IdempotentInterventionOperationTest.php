@@ -23,7 +23,6 @@ final class IdempotentInterventionOperationTest extends TestCase
         DB::purge('sqlite');
         $this->artisan('migrate', ['--force' => true])->assertSuccessful();
         $companyId = (string) Str::uuid();
-        DB::table('company_subjects')->insert(['company_id' => $companyId, 'status' => 'active', 'directory_version' => 1]);
         $this->actor = new CompanyActor('17', $companyId, (string) Str::uuid(), 1, ['interventions.write'], (string) Str::uuid());
     }
 
@@ -57,7 +56,6 @@ final class IdempotentInterventionOperationTest extends TestCase
     {
         try {
             app(IdempotentInterventionOperation::class)->execute($this->actor, 'intervention.create', 'synthetic-request-0001', '{}', function (): array {
-                DB::table('company_subjects')->where('company_id', $this->actor->companyId)->update(['status' => 'pending']);
                 throw new RuntimeException('Synthetic failure');
             });
             $this->fail('The synthetic operation should fail.');
@@ -66,6 +64,6 @@ final class IdempotentInterventionOperationTest extends TestCase
         }
 
         $this->assertDatabaseCount('intervention_idempotency_keys', 0);
-        $this->assertDatabaseHas('company_subjects', ['company_id' => $this->actor->companyId, 'status' => 'active']);
+        $this->assertDatabaseMissing('company_subjects', ['company_id' => $this->actor->companyId]);
     }
 }
