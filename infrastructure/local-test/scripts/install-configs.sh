@@ -121,7 +121,7 @@ main() {
   render_service_vhost inventory "$repository_root/infrastructure/production-lite/nginx/internal-inventory-review.conf.template"
   render_service_vhost billing "$repository_root/infrastructure/production-lite/nginx/internal-billing-review.conf.template"
   render_service_vhost accounting "$repository_root/infrastructure/production-lite/nginx/internal-service.conf.template"
-  render_service_vhost company "$repository_root/infrastructure/production-lite/nginx/internal-service.conf.template"
+  render_service_vhost company "$repository_root/infrastructure/production-lite/nginx/internal-company.conf.template"
 
   install_local_host_aliases
   systemctl daemon-reload

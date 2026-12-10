@@ -23,7 +23,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -keyout "$temporary_root/test.key" -out "$temporary_root/test.crt" >/dev/null 2>&1
 install -d -m 0755 "$temporary_root/pki"
 ln -s "$temporary_root/test.crt" "$temporary_root/pki/ca.crt"
-for identity_name in gateway auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service; do
+for identity_name in gateway auth-service clients-service appointments-service interventions-service inventory-service billing-service accounting-service company-service; do
   install -d -m 0755 "$temporary_root/pki/$identity_name"
   ln -s "$temporary_root/test.crt" "$temporary_root/pki/$identity_name/server.crt"
   ln -s "$temporary_root/test.key" "$temporary_root/pki/$identity_name/server.key"
@@ -42,6 +42,7 @@ for service_name in "${service_names[@]}"; do
     inventory) template_name=internal-inventory-review.conf.template ;;
     billing) template_name=internal-billing-review.conf.template ;;
     accounting) template_name=internal-service.conf.template ;;
+    company) template_name=internal-company.conf.template ;;
   esac
   sed \
     -e "s|AUTH_SERVICE_ROOT|$temporary_root/services/auth|g" \

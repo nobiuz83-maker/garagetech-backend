@@ -5,9 +5,25 @@ import unittest
 
 BACKEND_ROOT = pathlib.Path(__file__).resolve().parents[3]
 GATEWAY_CONFIGURATION = BACKEND_ROOT / "infrastructure/local-test/nginx/gateway.conf"
+COMPANY_VHOST_TEMPLATE = BACKEND_ROOT / "infrastructure/production-lite/nginx/internal-company.conf.template"
+CONFIG_INSTALLER = BACKEND_ROOT / "infrastructure/local-test/scripts/install-configs.sh"
+NGINX_SYNTAX_VALIDATOR = BACKEND_ROOT / "infrastructure/local-test/scripts/validate-nginx-1.18-syntax.sh"
 
 
 class GatewayStaticProxyRegressionTest(unittest.TestCase):
+    def test_company_authorization_route_allows_only_clients_service_post_mtls(self):
+        company_template = COMPANY_VHOST_TEMPLATE.read_text(encoding="utf-8")
+        installer = CONFIG_INSTALLER.read_text(encoding="utf-8")
+        syntax_validator = NGINX_SYNTAX_VALIDATOR.read_text(encoding="utf-8")
+
+        self.assertIn("location ~ ^/api/internal/v1/companies/", company_template)
+        self.assertIn("/authorization$ {", company_template)
+        self.assertIn('if ($request_method != POST) { return 403; }', company_template)
+        self.assertIn('if ($ssl_client_s_dn_cn != "clients-service") { return 403; }', company_template)
+        self.assertIn('if ($ssl_client_s_dn_cn != "gateway") { return 403; }', company_template)
+        self.assertIn("internal-company.conf.template", installer)
+        self.assertIn("internal-company.conf.template", syntax_validator)
+
     def test_all_microservices_use_static_proxy_pass_without_dynamic_dns(self):
         gateway_configuration = GATEWAY_CONFIGURATION.read_text(encoding="utf-8")
         expected_services = (
