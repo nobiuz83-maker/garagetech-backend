@@ -17,7 +17,7 @@ server {
 
     location ~ ^/api/internal/v1/companies/[0-9a-fA-F-]+/authorization$ {
         if ($request_method != POST) { return 403; }
-        if ($ssl_client_s_dn_cn != "clients-service") { return 403; }
+        if ($ssl_client_s_dn_cn !~ "^(clients-service|appointments-service|interventions-service|inventory-service|billing-service|accounting-service)$") { return 403; }
         try_files $uri @laravel;
     }
 
