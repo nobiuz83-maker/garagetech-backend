@@ -70,6 +70,28 @@ final class InterventionReadApiTest extends TestCase
         $this->getJson('/api/v1/interventions')->assertUnauthorized();
     }
 
+    public function test_status_changes_follow_the_workflow_and_are_idempotent(): void
+    {
+        Http::fake(fn (OutgoingRequest $request) => $this->companyIdentityResponse($request));
+        $intervention = $this->createIntervention($this->companyId, 'Synthetic brake inspection');
+        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')
+            ->withHeaders(['X-XSRF-TOKEN' => 'csrf', 'Idempotency-Key' => 'intervention-progress-001'])
+            ->postJson('/api/v1/interventions/'.$intervention->id.'/status', ['status' => 'inProgress', 'version' => 1])
+            ->assertOk()->assertJsonPath('data.status', 'inProgress')->assertJsonPath('data.version', 2);
+        $this->postJson('/api/v1/interventions/'.$intervention->id.'/status', ['status' => 'inProgress', 'version' => 1])
+            ->assertOk()->assertJsonPath('data.status', 'inProgress')->assertJsonPath('data.version', 2);
+
+        $this->withHeader('Idempotency-Key', 'intervention-complete-001')
+            ->postJson('/api/v1/interventions/'.$intervention->id.'/status', ['status' => 'completed', 'version' => 2])
+            ->assertOk()->assertJsonPath('data.status', 'completed')->assertJsonPath('data.version', 3)
+            ->assertJsonPath('data.endDate', now()->toDateString());
+        $this->withHeader('Idempotency-Key', 'intervention-reopen-001')
+            ->postJson('/api/v1/interventions/'.$intervention->id.'/status', ['status' => 'planned', 'version' => 3])
+            ->assertStatus(409);
+
+        $this->assertDatabaseHas('interventions', ['id' => $intervention->id, 'status' => 'completed', 'version' => 3]);
+    }
+
     public function test_creation_is_idempotent_after_reference_verification(): void
     {
         DB::table('company_subjects')->insert(['company_id' => $this->companyId, 'status' => 'active', 'directory_version' => 1]);

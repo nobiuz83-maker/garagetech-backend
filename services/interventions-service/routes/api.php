@@ -15,4 +15,5 @@ Route::middleware(['company.boundary', 'company.permission:interventions.write']
     ->prefix('v1')->group(function (): void {
         Route::post('interventions', [InterventionController::class, 'store']);
         Route::put('interventions/{intervention}', [InterventionController::class, 'update']);
+        Route::post('interventions/{intervention}/status', [InterventionController::class, 'changeStatus']);
     });
