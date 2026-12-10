@@ -133,6 +133,45 @@ final class InventorySupplierApiTest extends TestCase
             ->assertUnprocessable();
     }
 
+    public function test_local_supplier_import_is_idempotent_and_preserves_identifiers_and_dates(): void
+    {
+        $supplierId = (string) Str::uuid();
+        $createdAt = '2024-05-06T07:08:09.000Z';
+        $updatedAt = '2025-06-07T08:09:10.000Z';
+        $payload = ['suppliers' => [[
+            ...$this->supplierPayload($supplierId),
+            'createdAt' => $createdAt,
+            'updatedAt' => $updatedAt,
+        ]]];
+        $idempotencyKey = 'supplier-import-'.Str::uuid();
+
+        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')
+            ->withHeader('Idempotency-Key', $idempotencyKey)
+            ->postJson('/api/v1/inventory/suppliers/import', $payload)
+            ->assertOk()
+            ->assertJsonPath('data.created', 1)
+            ->assertJsonPath('data.skipped', 0);
+
+        $this->withHeader('Idempotency-Key', $idempotencyKey)
+            ->postJson('/api/v1/inventory/suppliers/import', $payload)
+            ->assertOk()
+            ->assertJsonPath('data.created', 1);
+
+        $this->assertDatabaseHas('inventory_suppliers', [
+            'id' => $supplierId,
+            'company_id' => $this->companyId,
+            'created_at' => '2024-05-06 07:08:09',
+            'updated_at' => '2025-06-07 08:09:10',
+        ]);
+        $this->assertDatabaseCount('inventory_suppliers', 1);
+
+        $this->withHeader('Idempotency-Key', 'supplier-import-repeat-'.Str::uuid())
+            ->postJson('/api/v1/inventory/suppliers/import', $payload)
+            ->assertOk()
+            ->assertJsonPath('data.created', 0)
+            ->assertJsonPath('data.skipped', 1);
+    }
+
     /** @return array<string, mixed> */
     private function supplierPayload(string $supplierId): array
     {

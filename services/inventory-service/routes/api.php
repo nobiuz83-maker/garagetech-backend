@@ -23,6 +23,7 @@ Route::middleware(['company.boundary', 'company.permission:inventory.read'])->pr
     Route::get('inventory/suppliers/{supplier}', [InventorySupplierController::class, 'show']);
 });
 Route::middleware(['company.boundary', 'company.permission:inventory.suppliers.manage'])->prefix('v1')->group(function (): void {
+    Route::post('inventory/suppliers/import', [InventorySupplierController::class, 'import']);
     Route::post('inventory/suppliers', [InventorySupplierController::class, 'store']);
     Route::put('inventory/suppliers/{supplier}', [InventorySupplierController::class, 'update']);
 });

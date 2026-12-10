@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Auth\CompanyActor;
 use App\Auth\SecurityFailure;
+use App\Http\Requests\ImportInventorySuppliersRequest;
 use App\Http\Requests\SaveInventorySupplierRequest;
 use App\Http\Resources\InventorySupplierResource;
 use App\Models\InventorySupplier;
@@ -15,6 +16,40 @@ use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 
 final class InventorySupplierController
 {
+    public function import(ImportInventorySuppliersRequest $request, IdempotentInventoryOperation $idempotency): JsonResponse
+    {
+        /** @var CompanyActor $actor */
+        $actor = $request->user();
+        $suppliers = $request->validated('suppliers');
+        $result = $idempotency->execute($actor, 'supplier.import', (string) $request->header('Idempotency-Key'), $request->getContent(), function () use ($actor, $suppliers): array {
+            $created = 0;
+            $skipped = 0;
+
+            foreach ($suppliers as $input) {
+                $existingSupplier = InventorySupplier::whereKey($input['id'])->lockForUpdate()->first();
+                if ($existingSupplier !== null) {
+                    if ($existingSupplier->company_id !== $actor->companyId) {
+                        throw new SecurityFailure('RESOURCE_CONFLICT', 409);
+                    }
+                    $skipped++;
+
+                    continue;
+                }
+
+                $supplier = new InventorySupplier($this->supplierAttributes($input, $actor->companyId));
+                $supplier->id = $input['id'];
+                $supplier->created_at = $input['createdAt'];
+                $supplier->updated_at = $input['updatedAt'];
+                $supplier->save();
+                $created++;
+            }
+
+            return ['created' => $created, 'skipped' => $skipped];
+        });
+
+        return response()->json(['data' => $result]);
+    }
+
     public function index(Request $request, CompanyResourceAccess $access): AnonymousResourceCollection
     {
         /** @var CompanyActor $actor */
