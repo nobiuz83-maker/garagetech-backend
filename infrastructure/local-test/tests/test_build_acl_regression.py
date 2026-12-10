@@ -21,6 +21,7 @@ PKI_GENERATOR = BACKEND_ROOT / "infrastructure/local-test/scripts/generate-local
 PKI_VALIDATOR = BACKEND_ROOT / "infrastructure/local-test/scripts/validate-local-pki-permissions.sh"
 AUTH_KEY_MANIFEST = BACKEND_ROOT / "infrastructure/local-test/scripts/local_test_auth_key_manifest.py"
 AUTH_KEY_VALIDATOR = BACKEND_ROOT / "infrastructure/local-test/scripts/validate-local-auth-key-permissions.py"
+CONFIGURATION_FINGERPRINT = BACKEND_ROOT / "infrastructure/local-test/scripts/local_test_configuration_fingerprint.py"
 sys.path.insert(0, str(AUTH_KEY_MANIFEST.parent))
 from local_test_auth_key_manifest import AUTH_KEY_SPECS, expected_environment_key_paths
 
@@ -39,6 +40,38 @@ SERVICE_ACCOUNTS = tuple(f"vct-local-test-{name}" for name in SERVICE_NAMES)
 
 
 class BuildAclPolicyTest(unittest.TestCase):
+    def test_private_environment_changes_create_a_secret_safe_release_fingerprint(self):
+        fingerprint_spec = importlib.util.spec_from_file_location(
+            "local_test_configuration_fingerprint", CONFIGURATION_FINGERPRINT
+        )
+        fingerprint_module = importlib.util.module_from_spec(fingerprint_spec)
+        fingerprint_spec.loader.exec_module(fingerprint_module)
+
+        with tempfile.TemporaryDirectory(prefix="vct-local-test-config-fingerprint-") as temporary_directory:
+            environment_root = pathlib.Path(temporary_directory)
+            secret_value = "synthetic-database-secret-not-for-release-id"
+            for service_name in SERVICE_NAMES:
+                (environment_root / f"{service_name}.env").write_text(
+                    f"APP_KEY=base64:{service_name}-synthetic-key\nDB_PASSWORD={secret_value}\n",
+                    encoding="utf-8",
+                )
+
+            initial_fingerprint = fingerprint_module.create_configuration_fingerprint(
+                environment_root, SERVICE_NAMES
+            )
+            clients_environment = environment_root / "clients.env"
+            clients_environment.write_text(
+                clients_environment.read_text(encoding="utf-8") + "COMPANY_SERVICE_URL=https://company.internal\n",
+                encoding="utf-8",
+            )
+            updated_fingerprint = fingerprint_module.create_configuration_fingerprint(
+                environment_root, SERVICE_NAMES
+            )
+
+            self.assertNotEqual(initial_fingerprint, updated_fingerprint)
+            self.assertNotIn(secret_value, initial_fingerprint)
+            self.assertNotIn(secret_value, updated_fingerprint)
+
     def test_hmac_manifest_matches_all_service_config_consumers_and_access_matrix(self):
         expected_paths = expected_environment_key_paths("/etc/vicartech-local-test/keys")
         permission_validator = (

@@ -10,6 +10,7 @@ readonly permission_validator="$script_directory/validate-release-permissions.sh
 readonly acl_preparer="$script_directory/prepare-build-acls.sh"
 readonly pki_permission_validator="$script_directory/validate-local-pki-permissions.sh"
 readonly auth_key_permission_validator="$script_directory/validate-local-auth-key-permissions.py"
+readonly configuration_fingerprint_script="$script_directory/local_test_configuration_fingerprint.py"
 readonly service_names=(auth clients appointments interventions inventory billing accounting company)
 backend_root=""
 frontend_build=""
@@ -145,6 +146,7 @@ command -v namei >/dev/null || fail "The namei command is required to validate r
 [[ -f "$acl_preparer" ]] || fail "The LOCAL-TEST temporary-build ACL preparer is missing."
 [[ -f "$pki_permission_validator" ]] || fail "The LOCAL-TEST PKI permission validator is missing."
 [[ -f "$auth_key_permission_validator" ]] || fail "The LOCAL-TEST interservice HMAC key validator is missing."
+[[ -f "$configuration_fingerprint_script" ]] || fail "The LOCAL-TEST configuration fingerprint tool is missing."
 
 for service_name in "${service_names[@]}"; do
   getent passwd "vct-local-test-$service_name" >/dev/null \
@@ -259,6 +261,11 @@ setfacl -m u:www-data:r-x "$release_stage/frontend"
 setfacl -R -m u:www-data:r-X "$release_stage/frontend"
 
 bash "$permission_validator" stage "$release_stage"
+
+python3 "$configuration_fingerprint_script" \
+  "$release_stage/local-test-config-fingerprint.txt" \
+  "$configuration_root/services" \
+  "${service_names[@]}"
 
 hash_exclusions=()
 for service_name in "${service_names[@]}"; do
