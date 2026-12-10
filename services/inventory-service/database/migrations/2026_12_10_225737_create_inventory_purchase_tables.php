@@ -97,7 +97,7 @@ return new class extends Migration
             $table->uuid('location_id')->nullable();
             $table->string('source_type', 32)->nullable();
             $table->uuid('source_id')->nullable();
-            $table->unsignedBigInteger('value_delta_cents')->default(0);
+            $table->bigInteger('value_delta_cents')->default(0);
             $table->index(['company_id', 'source_type', 'source_id'], 'inventory_movement_source_idx');
         });
 

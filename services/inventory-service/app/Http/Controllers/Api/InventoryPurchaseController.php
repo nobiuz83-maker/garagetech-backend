@@ -7,6 +7,7 @@ use App\Auth\SecurityFailure;
 use App\Http\Requests\RecordInventoryPurchaseReceiptRequest;
 use App\Http\Requests\SaveInventoryLocationRequest;
 use App\Http\Requests\SaveInventoryPurchaseOrderRequest;
+use App\Http\Requests\SaveInventorySupplierReturnRequest;
 use App\Models\InventoryLocation;
 use App\Models\InventoryMovement;
 use App\Models\InventoryProduct;
@@ -54,6 +55,150 @@ final class InventoryPurchaseController
             'name' => $location->name,
             'active' => $location->active,
         ])->all()]);
+    }
+
+    public function returns(Request $request): JsonResponse
+    {
+        /** @var CompanyActor $actor */
+        $actor = $request->user();
+        $returns = DB::table('inventory_supplier_returns')->where('company_id', $actor->companyId)
+            ->orderByDesc('created_at')->orderBy('id')->get();
+
+        return response()->json(['data' => $returns->map(fn (object $record): array => $this->returnData($record))->all()]);
+    }
+
+    public function cancel(Request $request, string $purchase, IdempotentInventoryOperation $idempotency): JsonResponse
+    {
+        /** @var CompanyActor $actor */
+        $actor = $request->user();
+        $idempotencyKey = (string) $request->header('Idempotency-Key', '');
+        if (! preg_match('/^[A-Za-z0-9._:-]{16,128}$/D', $idempotencyKey)) {
+            throw ValidationException::withMessages(['idempotencyKey' => 'IDEMPOTENCY_KEY_REQUIRED']);
+        }
+        $result = $idempotency->execute($actor, 'purchase.cancel.'.$purchase, $idempotencyKey, $request->getContent(), function () use ($actor, $purchase): array {
+            $order = InventoryPurchaseOrder::where('company_id', $actor->companyId)->whereKey($purchase)->lockForUpdate()->first();
+            if ($order === null) {
+                throw new SecurityFailure('RESOURCE_NOT_FOUND', 404);
+            }
+            if (! in_array($order->status, ['draft', 'ordered', 'partiallyReceived'], true)) {
+                throw new SecurityFailure('PURCHASE_LOCKED', 409);
+            }
+            $order->status = 'cancelled';
+            $order->version++;
+            $order->save();
+
+            return ['id' => $order->id, 'status' => $order->status, 'version' => $order->version];
+        });
+
+        return response()->json(['data' => $result]);
+    }
+
+    public function saveReturn(SaveInventorySupplierReturnRequest $request, IdempotentInventoryOperation $idempotency): JsonResponse
+    {
+        /** @var CompanyActor $actor */
+        $actor = $request->user();
+        $input = $request->validated();
+        $result = $idempotency->execute($actor, 'purchase.return.'.$input['id'], (string) $request->header('Idempotency-Key'), $request->getContent(), function () use ($actor, $input): array {
+            $existing = DB::table('inventory_supplier_returns')->where('company_id', $actor->companyId)->where('id', $input['id'])->lockForUpdate()->first();
+            if ($existing !== null && ($existing->status === 'credited'
+                || ($existing->status !== 'draft' && ! ($existing->status === 'sent' && $input['status'] === 'credited')))) {
+                throw new SecurityFailure('PURCHASE_RETURN_LOCKED', 409);
+            }
+            if ($existing !== null && $existing->status === 'sent'
+                && ($existing->receipt_id !== $input['receiptId'] || $existing->product_id !== $input['productId']
+                    || (int) $existing->quantity_units !== $input['quantityUnits'] || $existing->location_id !== $input['locationId']
+                    || $existing->number !== trim($input['number']))) {
+                throw new SecurityFailure('PURCHASE_RETURN_LOCKED', 409);
+            }
+            if (DB::table('inventory_supplier_returns')->where('company_id', $actor->companyId)->where('number', trim($input['number']))->where('id', '<>', $input['id'])->exists()) {
+                throw ValidationException::withMessages(['number' => 'PURCHASE_RETURN_NUMBER_DUPLICATE']);
+            }
+
+            $receipt = InventoryPurchaseReceipt::where('company_id', $actor->companyId)->whereKey($input['receiptId'])->with(['lines'])->first();
+            if ($receipt === null) {
+                throw new SecurityFailure('RESOURCE_NOT_FOUND', 404);
+            }
+            $order = InventoryPurchaseOrder::where('company_id', $actor->companyId)->whereKey($receipt->purchase_order_id)->with('lines')->firstOrFail();
+            $receivedUnits = 0;
+            $receivedValueCents = 0;
+            foreach ($receipt->lines as $receiptLine) {
+                if ($order->lines->firstWhere('id', $receiptLine->purchase_order_line_id)?->product_id === $input['productId']) {
+                    $receivedUnits += $receiptLine->quantity_units;
+                    $receivedValueCents += (int) bcdiv(bcmul((string) $receiptLine->quantity_units, (string) $receiptLine->unit_cost_cents, 0), '1000', 0)
+                        + $receiptLine->allocated_shipping_cents;
+                }
+            }
+            if ($receivedUnits < 1) {
+                throw ValidationException::withMessages(['productId' => 'PURCHASE_RETURN_PRODUCT_NOT_RECEIVED']);
+            }
+            $previouslyReturned = (int) DB::table('inventory_supplier_returns')
+                ->where('company_id', $actor->companyId)->where('receipt_id', $receipt->id)->where('product_id', $input['productId'])
+                ->where('status', '<>', 'draft')->when($existing !== null, fn ($query) => $query->where('id', '<>', $input['id']))
+                ->sum('quantity_units');
+            if ($previouslyReturned + $input['quantityUnits'] > $receivedUnits) {
+                throw ValidationException::withMessages(['quantityUnits' => 'PURCHASE_RETURN_EXCEEDS_RECEIVED']);
+            }
+
+            $locationId = $input['locationId'];
+            if ($input['status'] !== 'draft') {
+                $location = InventoryLocation::where('company_id', $actor->companyId)->whereKey($locationId)->where('active', true)->first();
+                if ($location === null) {
+                    throw ValidationException::withMessages(['locationId' => 'PURCHASE_LOCATION_INVALID']);
+                }
+            } else {
+                $locationId = null;
+            }
+
+            if ($input['status'] !== 'draft' && ($existing === null || $existing->status === 'draft')) {
+                $product = InventoryProduct::where('company_id', $actor->companyId)->whereKey($input['productId'])->lockForUpdate()->first();
+                if ($product === null || $product->available_units < $input['quantityUnits']) {
+                    throw ValidationException::withMessages(['quantityUnits' => 'PURCHASE_RETURN_STOCK_INSUFFICIENT']);
+                }
+                $product->available_units -= $input['quantityUnits'];
+                $product->version++;
+                $product->save();
+                $valueBeforeReturn = (int) bcdiv(bcmul((string) $receivedValueCents, (string) $previouslyReturned, 0), (string) $receivedUnits, 0);
+                $valueAfterReturn = (int) bcdiv(bcmul((string) $receivedValueCents, (string) ($previouslyReturned + $input['quantityUnits']), 0), (string) $receivedUnits, 0);
+                $valueCents = $valueAfterReturn - $valueBeforeReturn;
+                InventoryMovement::create([
+                    'id' => (string) Str::uuid(),
+                    'company_id' => $actor->companyId,
+                    'product_id' => $product->id,
+                    'location_id' => $locationId,
+                    'source_type' => 'supplier_return',
+                    'source_id' => $input['id'],
+                    'type' => 'supplier_return',
+                    'quantity_delta_units' => -$input['quantityUnits'],
+                    'value_delta_cents' => -$valueCents,
+                    'reason' => trim($input['reason']) ?: trim($input['number']),
+                    'actor_subject' => $actor->subject,
+                    'occurred_at' => now(),
+                ]);
+            }
+
+            $record = [
+                'id' => $input['id'],
+                'company_id' => $actor->companyId,
+                'receipt_id' => $receipt->id,
+                'product_id' => $input['productId'],
+                'location_id' => $locationId,
+                'number' => trim($input['number']),
+                'quantity_units' => $input['quantityUnits'],
+                'reason' => trim($input['reason']),
+                'status' => $input['status'],
+                'credit_cents' => $input['creditCents'],
+                'created_at' => $existing?->created_at ?? now(),
+                'updated_at' => now(),
+            ];
+            DB::table('inventory_supplier_returns')->updateOrInsert(
+                ['company_id' => $actor->companyId, 'id' => $input['id']],
+                $record,
+            );
+
+            return $this->returnData((object) $record);
+        });
+
+        return response()->json(['data' => $result], 201);
     }
 
     public function storeLocation(SaveInventoryLocationRequest $request, IdempotentInventoryOperation $idempotency): JsonResponse
@@ -384,6 +529,22 @@ final class InventoryPurchaseController
                 'unitCostCents' => $line->unit_cost_cents,
                 'allocatedShippingCents' => $line->allocated_shipping_cents,
             ])->all(),
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function returnData(object $record): array
+    {
+        return [
+            'id' => $record->id,
+            'number' => $record->number,
+            'receiptId' => $record->receipt_id,
+            'productId' => $record->product_id,
+            'quantityUnits' => (int) $record->quantity_units,
+            'reason' => $record->reason,
+            'status' => $record->status,
+            'creditCents' => (int) $record->credit_cents,
+            'locationId' => $record->location_id,
         ];
     }
 

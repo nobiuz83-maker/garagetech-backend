@@ -179,6 +179,78 @@ final class InventoryPurchaseApiTest extends TestCase
         $this->assertDatabaseCount('inventory_purchase_receipts', 0);
     }
 
+    public function test_supplier_return_reduces_stock_once_and_allows_credit_transition(): void
+    {
+        [$supplier, $product] = $this->createSupplierAndProduct();
+        $locationId = $this->createLocation();
+        $purchaseId = (string) Str::uuid();
+        $lineId = (string) Str::uuid();
+        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')
+            ->withHeader('Idempotency-Key', 'purchase-create-'.Str::uuid())
+            ->postJson('/api/v1/inventory/purchases', [
+                'id' => $purchaseId,
+                'supplierId' => $supplier->id,
+                'date' => '2026-12-10',
+                'expectedDate' => null,
+                'lines' => [['id' => $lineId, 'productId' => $product->id, 'quantityUnits' => 1000, 'unitPriceCents' => 450, 'discountCents' => 0]],
+                'shippingCents' => 10,
+                'taxesCents' => 0,
+                'notes' => '',
+                'status' => 'ordered',
+                'acquisitionAllocation' => 'value',
+            ])->assertCreated();
+
+        $receiptId = (string) Str::uuid();
+        $this->withHeader('Idempotency-Key', 'purchase-receive-'.Str::uuid())
+            ->postJson('/api/v1/inventory/purchases/'.$purchaseId.'/receipts', [
+                'id' => $receiptId,
+                'purchaseId' => $purchaseId,
+                'reference' => 'SYNTHETIC-RETURN-RECEIPT',
+                'date' => '2026-12-10',
+                'locationId' => $locationId,
+                'lines' => [['lineId' => $lineId, 'quantityUnits' => 1000, 'unitCostCents' => 450]],
+            ])->assertCreated();
+
+        $returnId = (string) Str::uuid();
+        $return = [
+            'id' => $returnId,
+            'number' => 'SYNTHETIC-RETURN-001',
+            'receiptId' => $receiptId,
+            'productId' => $product->id,
+            'quantityUnits' => 500,
+            'reason' => 'Synthetic damaged part',
+            'status' => 'sent',
+            'creditCents' => 200,
+            'locationId' => $locationId,
+        ];
+        $this->withHeader('Idempotency-Key', 'supplier-return-send-'.Str::uuid())
+            ->postJson('/api/v1/inventory/supplier-returns', $return)
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'sent');
+
+        $this->withHeader('Idempotency-Key', 'supplier-return-credit-'.Str::uuid())
+            ->postJson('/api/v1/inventory/supplier-returns', [...$return, 'status' => 'credited'])
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'credited');
+
+        $this->assertDatabaseHas('inventory_products', ['id' => $product->id, 'available_units' => 500]);
+        $this->assertDatabaseCount('inventory_movements', 2);
+        $this->assertDatabaseHas('inventory_movements', [
+            'company_id' => $this->companyId,
+            'product_id' => $product->id,
+            'source_type' => 'supplier_return',
+            'source_id' => $returnId,
+            'quantity_delta_units' => -500,
+            'value_delta_cents' => -230,
+        ]);
+        $this->assertDatabaseHas('inventory_supplier_returns', [
+            'id' => $returnId,
+            'status' => 'credited',
+            'quantity_units' => 500,
+            'credit_cents' => 200,
+        ]);
+    }
+
     /** @return array{InventorySupplier, InventoryProduct} */
     private function createSupplierAndProduct(): array
     {

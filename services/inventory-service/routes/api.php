@@ -24,6 +24,7 @@ Route::middleware(['company.boundary', 'company.permission:inventory.read'])->pr
     Route::get('inventory/suppliers/{supplier}', [InventorySupplierController::class, 'show']);
     Route::get('inventory/purchases', [InventoryPurchaseController::class, 'index']);
     Route::get('inventory/locations', [InventoryPurchaseController::class, 'locations']);
+    Route::get('inventory/supplier-returns', [InventoryPurchaseController::class, 'returns']);
 });
 Route::middleware(['company.boundary', 'company.permission:inventory.suppliers.manage'])->prefix('v1')->group(function (): void {
     Route::post('inventory/suppliers/import', [InventorySupplierController::class, 'import']);
@@ -44,6 +45,8 @@ Route::middleware(['company.boundary', 'company.permission:inventory.stock.adjus
 Route::middleware(['company.boundary', 'company.permission:inventory.purchases.manage'])->prefix('v1')->group(function (): void {
     Route::post('inventory/locations', [InventoryPurchaseController::class, 'storeLocation']);
     Route::post('inventory/purchases', [InventoryPurchaseController::class, 'store']);
+    Route::post('inventory/purchases/{purchase}/cancel', [InventoryPurchaseController::class, 'cancel']);
     Route::put('inventory/purchases/{purchase}', [InventoryPurchaseController::class, 'update']);
     Route::post('inventory/purchases/{purchase}/receipts', [InventoryPurchaseController::class, 'receive']);
+    Route::post('inventory/supplier-returns', [InventoryPurchaseController::class, 'saveReturn']);
 });
