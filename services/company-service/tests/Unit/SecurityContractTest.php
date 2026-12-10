@@ -10,7 +10,11 @@ class SecurityContractTest extends TestCase
     {
         $environmentVariable = 'AUTH_SESSION_COOKIE_NAME';
         $previousValue = $_ENV[$environmentVariable] ?? null;
+        $previousServerValue = $_SERVER[$environmentVariable] ?? null;
+        $previousProcessValue = getenv($environmentVariable);
         $_ENV[$environmentVariable] = 'vicartech-local-test-auth-session';
+        $_SERVER[$environmentVariable] = 'vicartech-local-test-auth-session';
+        putenv($environmentVariable.'=vicartech-local-test-auth-session');
 
         try {
             $remoteAuthConfiguration = require config_path('remote_auth.php');
@@ -19,6 +23,16 @@ class SecurityContractTest extends TestCase
                 unset($_ENV[$environmentVariable]);
             } else {
                 $_ENV[$environmentVariable] = $previousValue;
+            }
+            if ($previousServerValue === null) {
+                unset($_SERVER[$environmentVariable]);
+            } else {
+                $_SERVER[$environmentVariable] = $previousServerValue;
+            }
+            if ($previousProcessValue === false) {
+                putenv($environmentVariable);
+            } else {
+                putenv($environmentVariable.'='.$previousProcessValue);
             }
         }
 
