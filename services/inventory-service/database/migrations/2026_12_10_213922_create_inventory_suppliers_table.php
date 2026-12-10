@@ -10,7 +10,7 @@ return new class extends Migration
     {
         Schema::create('inventory_suppliers', function (Blueprint $table): void {
             $table->uuid('id')->primary();
-            $table->foreignUuid('company_id')->constrained('company_subjects', 'company_id')->restrictOnDelete();
+            $table->uuid('company_id');
             $table->string('trade_name', 255);
             $table->string('legal_name', 255)->default('');
             $table->string('account_number', 255)->default('');
