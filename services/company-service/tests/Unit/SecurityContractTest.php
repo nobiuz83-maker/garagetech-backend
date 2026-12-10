@@ -6,6 +6,25 @@ use Tests\TestCase;
 
 class SecurityContractTest extends TestCase
 {
+    public function test_remote_auth_uses_the_shared_auth_session_cookie_setting(): void
+    {
+        $environmentVariable = 'AUTH_SESSION_COOKIE_NAME';
+        $previousValue = $_ENV[$environmentVariable] ?? null;
+        $_ENV[$environmentVariable] = 'vicartech-local-test-auth-session';
+
+        try {
+            $remoteAuthConfiguration = require config_path('remote_auth.php');
+        } finally {
+            if ($previousValue === null) {
+                unset($_ENV[$environmentVariable]);
+            } else {
+                $_ENV[$environmentVariable] = $previousValue;
+            }
+        }
+
+        $this->assertSame('vicartech-local-test-auth-session', $remoteAuthConfiguration['session_cookie']);
+    }
+
     public function test_role_templates_keep_financial_and_governance_boundaries_explicit(): void
     {
         $permissions = config('company_permissions.permissions');

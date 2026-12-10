@@ -2,7 +2,7 @@
 
 return [
     'url' => env('AUTH_SERVICE_URL'),
-    'session_cookie' => env('AUTH_SESSION_COOKIE', 'vicartech-auth-session'),
+    'session_cookie' => env('AUTH_SESSION_COOKIE_NAME', env('AUTH_SESSION_COOKIE', 'vicartech-auth-session')),
     'ca_certificate_file' => env('AUTH_CA_CERTIFICATE_FILE'),
     'client_certificate_file' => env('AUTH_CLIENT_CERTIFICATE_FILE'),
     'client_key_file' => env('AUTH_CLIENT_KEY_FILE'),
