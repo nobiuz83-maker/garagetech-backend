@@ -233,6 +233,14 @@ final class InventoryPurchaseApiTest extends TestCase
             ->assertCreated()
             ->assertJsonPath('data.status', 'credited');
 
+        $this->withHeader('Idempotency-Key', 'supplier-return-overflow-'.Str::uuid())
+            ->postJson('/api/v1/inventory/supplier-returns', [
+                ...$return,
+                'id' => (string) Str::uuid(),
+                'number' => 'SYNTHETIC-RETURN-002',
+                'quantityUnits' => 501,
+            ])->assertUnprocessable();
+
         $this->assertDatabaseHas('inventory_products', ['id' => $product->id, 'available_units' => 500]);
         $this->assertDatabaseCount('inventory_movements', 2);
         $this->assertDatabaseHas('inventory_movements', [
@@ -249,6 +257,39 @@ final class InventoryPurchaseApiTest extends TestCase
             'quantity_units' => 500,
             'credit_cents' => 200,
         ]);
+        $this->assertDatabaseCount('inventory_supplier_returns', 1);
+    }
+
+    public function test_order_cancellation_is_idempotent_and_prevents_later_receipt(): void
+    {
+        [$supplier, $product] = $this->createSupplierAndProduct();
+        $purchaseId = (string) Str::uuid();
+        $lineId = (string) Str::uuid();
+        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')
+            ->withHeader('Idempotency-Key', 'purchase-cancel-create-'.Str::uuid())
+            ->postJson('/api/v1/inventory/purchases', [
+                'id' => $purchaseId,
+                'supplierId' => $supplier->id,
+                'date' => '2026-12-10',
+                'expectedDate' => null,
+                'lines' => [['id' => $lineId, 'productId' => $product->id, 'quantityUnits' => 1000, 'unitPriceCents' => 450, 'discountCents' => 0]],
+                'shippingCents' => 0,
+                'taxesCents' => 0,
+                'notes' => '',
+                'status' => 'ordered',
+                'acquisitionAllocation' => 'value',
+            ])->assertCreated();
+
+        $cancelKey = 'purchase-cancel-'.Str::uuid();
+        $this->withHeader('Idempotency-Key', $cancelKey)
+            ->postJson('/api/v1/inventory/purchases/'.$purchaseId.'/cancel', [])
+            ->assertOk()->assertJsonPath('data.status', 'cancelled')->assertJsonPath('data.version', 2);
+        $this->postJson('/api/v1/inventory/purchases/'.$purchaseId.'/cancel', [])
+            ->assertOk()->assertJsonPath('data.status', 'cancelled')->assertJsonPath('data.version', 2);
+
+        $this->assertDatabaseHas('inventory_purchase_orders', ['id' => $purchaseId, 'status' => 'cancelled', 'version' => 2]);
+        $this->assertDatabaseHas('inventory_products', ['id' => $product->id, 'available_units' => 0]);
+        $this->assertDatabaseCount('inventory_movements', 0);
     }
 
     /** @return array{InventorySupplier, InventoryProduct} */
