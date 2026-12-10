@@ -128,7 +128,7 @@ final class InventorySupplierApiTest extends TestCase
         $this->getJson('/api/v1/inventory/suppliers/'.$supplier->id)->assertNotFound();
 
         $invalidPayload = [...$this->supplierPayload((string) Str::uuid()), 'unexpected' => 'value'];
-        $this->withHeader('Idempotency-Key', 'supplier-invalid-0001')
+        $this->withHeader('Idempotency-Key', 'supplier-invalid-'.Str::uuid())
             ->postJson('/api/v1/inventory/suppliers', $invalidPayload)
             ->assertUnprocessable();
     }
