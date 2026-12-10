@@ -25,7 +25,6 @@ return new class extends Migration
             $table->unsignedInteger('version')->default(1);
             $table->timestamps();
             $table->primary(['company_id', 'service_id'], 'service_catalog_override_pk');
-            $table->foreign('company_id')->references('company_id')->on('company_subjects')->restrictOnDelete();
             $table->index(['company_id', 'active'], 'service_catalog_active_idx');
         });
     }
