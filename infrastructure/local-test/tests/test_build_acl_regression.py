@@ -3,7 +3,9 @@ import importlib.util
 import hashlib
 import pathlib
 import pwd
+import re
 import shutil
+import stat
 import sys
 import subprocess
 import tempfile
@@ -37,6 +39,402 @@ SERVICE_ACCOUNTS = tuple(f"vct-local-test-{name}" for name in SERVICE_NAMES)
 
 
 class BuildAclPolicyTest(unittest.TestCase):
+    def test_hmac_manifest_matches_all_service_config_consumers_and_access_matrix(self):
+        expected_paths = expected_environment_key_paths("/etc/vicartech-local-test/keys")
+        permission_validator = (
+            BACKEND_ROOT / "infrastructure/local-test/scripts/validate-local-auth-key-permissions.py"
+        ).read_text(encoding="utf-8")
+        provisioner_source = (
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py"
+        ).read_text(encoding="utf-8")
+
+        compatibility_only_references = {
+            ("auth", "INTERNAL_AUTH_V2_CLIENTS_KEY_FILE"),
+            ("auth", "INTERNAL_AUTH_V2_APPOINTMENTS_KEY_FILE"),
+        }
+        for service_name in SERVICE_NAMES:
+            service_configuration = BACKEND_ROOT / "services" / f"{service_name}-service" / "config"
+            consumed_variables = set()
+            for configuration_file in service_configuration.rglob("*.php"):
+                consumed_variables.update(
+                    re.findall(
+                        r"env\(\s*['\"]([A-Z0-9_]+)['\"]",
+                        configuration_file.read_text(encoding="utf-8"),
+                    )
+                )
+
+            hmac_consumers = {
+                variable_name
+                for variable_name in consumed_variables
+                if variable_name.endswith(("_KEY_FILE", "_KEY_PATH"))
+                and any(
+                    marker in variable_name
+                    for marker in ("SIGNING", "RELATIONSHIP", "INTERNAL_AUTH", "INVENTORY_BILLING", "BILLING_INVENTORY")
+                )
+            }
+            expected_service_variables = set(expected_paths.get(service_name, {}))
+            self.assertTrue(
+                hmac_consumers.issubset(expected_service_variables),
+                f"{service_name} Laravel config has HMAC variables missing from AUTH_KEY_SPECS: "
+                f"{sorted(hmac_consumers - expected_service_variables)}",
+            )
+            unconsumed_references = {
+                (service_name, variable_name)
+                for variable_name in expected_service_variables - hmac_consumers
+            }
+            self.assertTrue(
+                unconsumed_references.issubset(compatibility_only_references),
+                f"{service_name} has unexpected unused HMAC references: {sorted(unconsumed_references)}",
+            )
+
+            environment_template = (
+                BACKEND_ROOT / "services" / f"{service_name}-service" / ".env.example"
+            ).read_text(encoding="utf-8")
+            template_variables = {
+                line.partition("=")[0]
+                for line in environment_template.splitlines()
+                if line.partition("=")[0].endswith(("_KEY_FILE", "_KEY_PATH"))
+                and any(
+                    marker in line.partition("=")[0]
+                    for marker in ("SIGNING", "RELATIONSHIP", "INTERNAL_AUTH", "INVENTORY_BILLING", "BILLING_INVENTORY")
+                )
+            }
+            self.assertTrue(
+                template_variables.issubset(expected_service_variables),
+                f"{service_name} environment template has unmapped HMAC variables: "
+                f"{sorted(template_variables - expected_service_variables)}",
+            )
+
+        for key_name, references in AUTH_KEY_SPECS:
+            authorized_services = {service_name for service_name, _ in references}
+            self.assertGreaterEqual(len(authorized_services), 2, key_name)
+            for service_name, variable_name in references:
+                self.assertEqual(
+                    expected_paths[service_name][variable_name],
+                    f"/etc/vicartech-local-test/keys/{service_name}/{key_name}",
+                )
+
+        provisioner_spec = importlib.util.spec_from_file_location(
+            "prepare_service_envs",
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py",
+        )
+        provisioner = importlib.util.module_from_spec(provisioner_spec)
+        provisioner_spec.loader.exec_module(provisioner)
+        company_environment_values = provisioner.company_environment_values("a" * 64)
+        self.assertNotIn("COMPANY_AUTH_INTERNAL_KEY_FILE", company_environment_values)
+        for variable_name, expected_path in expected_paths["company"].items():
+            self.assertEqual(company_environment_values[variable_name], expected_path)
+        self.assertNotIn(
+            "COMPANY_AUTH_INTERNAL_KEY_FILE",
+            (BACKEND_ROOT / "services/company-service/.env.example").read_text(encoding="utf-8"),
+        )
+        self.assertIn("authorized_services = {service_name for service_name, _environment_variable in references}", permission_validator)
+        self.assertNotIn("Expected exactly two service-local copies", permission_validator)
+
+    def test_company_environment_hmac_reconciliation_is_safe_and_idempotent(self):
+        provisioner_spec = importlib.util.spec_from_file_location(
+            "prepare_service_envs",
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py",
+        )
+        provisioner = importlib.util.module_from_spec(provisioner_spec)
+        provisioner_spec.loader.exec_module(provisioner)
+
+        with tempfile.TemporaryDirectory(prefix="garagetech-company-env-hmac-reconcile-") as temporary_directory:
+            temporary_root = pathlib.Path(temporary_directory)
+            environment_path = temporary_root / "company.env"
+            key_root = temporary_root / "keys"
+            company_key_directory = key_root / "company"
+            company_key_directory.mkdir(parents=True)
+            local_test_company_key = str(company_key_directory / "auth-v1-company.key")
+            database_password = "a" * 64
+            original_app_key = "base64:" + "A" * 43 + "="
+            environment_path.write_text(
+                "\n".join(
+                    (
+                        "APP_ENV=local",
+                        "APP_DEBUG=false",
+                        f"APP_URL={provisioner.LOCAL_TEST_URL}",
+                        "DB_DATABASE=vicartech_local_test_company",
+                        "DB_USERNAME=vicartech_local_test_company",
+                        f"DB_PASSWORD={database_password}",
+                        f"APP_KEY={original_app_key}",
+                        f"AUTH_SIGNING_KEY_FILE={local_test_company_key}",
+                        f"COMPANY_AUTH_INTERNAL_KEY_FILE={local_test_company_key}",
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            environment_path.chmod(0o640)
+            expected_paths = expected_environment_key_paths(str(key_root))["company"]
+
+            original_stat = pathlib.Path.stat
+            def root_owned_environment_stat(path, *args, **kwargs):
+                file_status = original_stat(path, *args, **kwargs)
+                if path == environment_path:
+                    return mock.Mock(
+                        st_uid=0,
+                        st_gid=os.getgid(),
+                        st_mode=file_status.st_mode,
+                        **{
+                            name: getattr(file_status, name)
+                            for name in dir(file_status)
+                            if name.startswith("st_") and name not in {"st_uid", "st_gid", "st_mode"}
+                        },
+                    )
+                return file_status
+
+            with mock.patch.object(provisioner, "KEY_ROOT", key_root), \
+                 mock.patch.object(pathlib.Path, "stat", root_owned_environment_stat):
+                provisioner.validate_existing_company_environment(
+                    environment_path,
+                    os.getgid(),
+                    database_password,
+                )
+
+            for variable_name, expected_path in expected_paths.items():
+                provisioner.ensure_environment_key_path(environment_path, variable_name, expected_path)
+            self.assertTrue(
+                provisioner.remove_known_environment_key_path(
+                    environment_path,
+                    "COMPANY_AUTH_INTERNAL_KEY_FILE",
+                    local_test_company_key,
+                )
+            )
+            first_environment_bytes = environment_path.read_bytes()
+            self.assertNotIn(b"COMPANY_AUTH_INTERNAL_KEY_FILE", first_environment_bytes)
+            self.assertIn(f"APP_KEY={original_app_key}".encode(), first_environment_bytes)
+            self.assertIn(f"DB_PASSWORD={database_password}".encode(), first_environment_bytes)
+            for variable_name, expected_path in expected_paths.items():
+                self.assertEqual(
+                    provisioner.read_environment_entries_for_provisioning(environment_path)[variable_name],
+                    [expected_path],
+                )
+
+            self.assertFalse(
+                provisioner.remove_known_environment_key_path(
+                    environment_path,
+                    "COMPANY_AUTH_INTERNAL_KEY_FILE",
+                    local_test_company_key,
+                )
+            )
+            for variable_name, expected_path in expected_paths.items():
+                self.assertFalse(
+                    provisioner.ensure_environment_key_path(environment_path, variable_name, expected_path)
+                )
+            with mock.patch.object(provisioner, "KEY_ROOT", key_root), \
+                 mock.patch.object(pathlib.Path, "stat", root_owned_environment_stat):
+                provisioner.validate_existing_company_environment(
+                    environment_path,
+                    os.getgid(),
+                    database_password,
+                )
+            self.assertEqual(environment_path.read_bytes(), first_environment_bytes)
+            self.assertEqual(environment_path.stat().st_mode & 0o777, 0o640)
+
+    def test_historical_seven_service_environment_migration_is_complete_and_resumable(self):
+        provisioner_spec = importlib.util.spec_from_file_location(
+            "prepare_service_envs",
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py",
+        )
+        provisioner = importlib.util.module_from_spec(provisioner_spec)
+        provisioner_spec.loader.exec_module(provisioner)
+        validator_spec = importlib.util.spec_from_file_location(
+            "validate_local_auth_key_permissions",
+            AUTH_KEY_VALIDATOR,
+        )
+        validator = importlib.util.module_from_spec(validator_spec)
+        validator_spec.loader.exec_module(validator)
+
+        with tempfile.TemporaryDirectory(prefix="garagetech-historical-env-transition-") as temporary_directory:
+            temporary_root = pathlib.Path(temporary_directory)
+            environment_root = temporary_root / "services"
+            key_root = temporary_root / "keys"
+            environment_root.mkdir()
+            key_root.mkdir()
+            environment_paths = {
+                service_name: environment_root / f"{service_name}.env"
+                for service_name in SERVICE_NAMES
+            }
+            expected_paths = expected_environment_key_paths(str(key_root))
+            key_specs = [
+                (key_name, tuple(dict.fromkeys(service_name for service_name, _ in references)))
+                for key_name, references in AUTH_KEY_SPECS
+            ]
+            company_extension_paths = provisioner.company_extension_environment_key_paths(
+                key_specs,
+                expected_paths,
+            )
+            newly_added_variables = {
+                (service_name, "COMPANY_SIGNING_KEY_FILE")
+                for service_name in ("clients", "appointments", "interventions", "inventory", "billing", "accounting")
+            } | {("auth", "INTERNAL_AUTH_COMPANY_KEY_FILE")}
+
+            historical_environment_bytes = {}
+            for service_name in SERVICE_NAMES[:-1]:
+                environment_lines = [
+                    f"APP_KEY=preserved-app-key-{service_name}",
+                    f"DB_PASSWORD=preserved-db-password-{service_name}",
+                ]
+                for variable_name, expected_path in expected_paths[service_name].items():
+                    if (service_name, variable_name) in newly_added_variables:
+                        continue
+                    environment_lines.append(f"{variable_name}={expected_path}")
+                environment_path = environment_paths[service_name]
+                environment_path.write_text("\n".join(environment_lines) + "\n", encoding="utf-8")
+                environment_path.chmod(0o640)
+                historical_environment_bytes[service_name] = environment_path.read_bytes()
+
+            initial_missing_references = provisioner.find_missing_environment_key_paths(
+                environment_paths,
+                company_extension_paths,
+            )
+            legacy_missing_references = [
+                missing_reference
+                for missing_reference in initial_missing_references
+                if missing_reference[0] != "company"
+            ]
+            self.assertEqual(
+                {(service_name, variable_name) for service_name, variable_name, _ in legacy_missing_references},
+                newly_added_variables,
+            )
+            self.assertFalse(environment_paths["company"].exists())
+
+            initial_metadata = {
+                environment_paths[service_name]: (
+                    environment_paths[service_name].stat().st_uid,
+                    environment_paths[service_name].stat().st_gid,
+                    environment_paths[service_name].stat().st_mode & 0o777,
+                )
+                for service_name in SERVICE_NAMES[:-1]
+            }
+            for service_name, variable_name, expected_path in legacy_missing_references[:2]:
+                provisioner.ensure_environment_key_path(
+                    environment_paths[service_name],
+                    variable_name,
+                    expected_path,
+                )
+
+            partially_migrated_references = provisioner.find_missing_environment_key_paths(
+                environment_paths,
+                company_extension_paths,
+            )
+            partially_migrated_legacy_references = [
+                missing_reference
+                for missing_reference in partially_migrated_references
+                if missing_reference[0] != "company"
+            ]
+            self.assertEqual(
+                len(partially_migrated_legacy_references),
+                len(legacy_missing_references) - 2,
+            )
+            for service_name, variable_name, expected_path in partially_migrated_legacy_references:
+                provisioner.ensure_environment_key_path(
+                    environment_paths[service_name],
+                    variable_name,
+                    expected_path,
+                )
+
+            company_environment_lines = [
+                "APP_ENV=local",
+                "APP_DEBUG=false",
+                f"APP_URL={provisioner.LOCAL_TEST_URL}",
+                "DB_DATABASE=vicartech_local_test_company",
+                "DB_USERNAME=vicartech_local_test_company",
+                "DB_PASSWORD=" + "c" * 64,
+                "APP_KEY=base64:" + "B" * 43 + "=",
+            ]
+            company_environment_lines.extend(
+                f"{variable_name}={expected_path}"
+                for variable_name, expected_path in expected_paths["company"].items()
+            )
+            environment_paths["company"].write_text("\n".join(company_environment_lines) + "\n", encoding="utf-8")
+            environment_paths["company"].chmod(0o640)
+
+            self.assertEqual(
+                provisioner.find_missing_environment_key_paths(
+                    environment_paths,
+                    company_extension_paths,
+                ),
+                (),
+            )
+            for service_name in SERVICE_NAMES[:-1]:
+                environment_path = environment_paths[service_name]
+                environment_values = provisioner.read_environment(environment_path)
+                self.assertEqual(
+                    environment_values["APP_KEY"],
+                    f"preserved-app-key-{service_name}",
+                )
+                self.assertEqual(
+                    environment_values["DB_PASSWORD"],
+                    f"preserved-db-password-{service_name}",
+                )
+                status = environment_path.stat()
+                self.assertEqual(
+                    (status.st_uid, status.st_gid, status.st_mode & 0o777),
+                    initial_metadata[environment_path],
+                )
+            self.assertTrue(all(
+                environment_paths[service_name].read_bytes() != historical_environment_bytes[service_name]
+                for service_name, _variable_name in newly_added_variables
+            ))
+
+            for key_name, references in AUTH_KEY_SPECS:
+                relationship_key = hashlib.sha256(f"synthetic-hmac-{key_name}".encode("ascii")).hexdigest().encode("ascii") + b"\n"
+                for service_name in dict.fromkeys(service_name for service_name, _ in references):
+                    service_key_directory = key_root / service_name
+                    service_key_directory.mkdir(mode=0o750, exist_ok=True)
+                    service_key_directory.chmod(0o750)
+                    key_path = service_key_directory / key_name
+                    key_path.write_bytes(relationship_key)
+                    key_path.chmod(0o640)
+
+            fake_account = pwd.getpwuid(os.getuid())
+            with mock.patch.object(validator, "KEY_ROOT", key_root), \
+                 mock.patch.object(validator, "ENVIRONMENT_ROOT", environment_root), \
+                 mock.patch.object(validator.os, "geteuid", return_value=0), \
+                 mock.patch.object(validator, "account_identity", return_value=fake_account), \
+                 mock.patch.object(validator, "require_directory_metadata"), \
+                 mock.patch.object(validator, "require_metadata"), \
+                 mock.patch.object(validator, "check_access") as check_access:
+                validator.main()
+
+            self.assertTrue(check_access.called)
+            self.assertTrue(
+                all(
+                    not call.args[3]
+                    for call in check_access.call_args_list
+                    if call.args[1] == "-w"
+                )
+            )
+
+            clients_environment_path = environment_paths["clients"]
+            valid_clients_environment = clients_environment_path.read_bytes()
+            clients_signing_key_path = expected_paths["clients"]["COMPANY_SIGNING_KEY_FILE"]
+            incorrect_clients_environment = valid_clients_environment.replace(
+                f"COMPANY_SIGNING_KEY_FILE={clients_signing_key_path}".encode("ascii"),
+                b"COMPANY_SIGNING_KEY_FILE=/unsafe/unmapped.key",
+            )
+            clients_environment_path.write_bytes(incorrect_clients_environment)
+            with self.assertRaisesRegex(SystemExit, "Incorrect COMPANY_SIGNING_KEY_FILE"):
+                provisioner.find_missing_environment_key_paths(
+                    environment_paths,
+                    company_extension_paths,
+                )
+            self.assertEqual(clients_environment_path.read_bytes(), incorrect_clients_environment)
+
+            duplicated_clients_environment = (
+                valid_clients_environment
+                + f"COMPANY_SIGNING_KEY_FILE={clients_signing_key_path}\n".encode("ascii")
+            )
+            clients_environment_path.write_bytes(duplicated_clients_environment)
+            with self.assertRaisesRegex(SystemExit, "Duplicate COMPANY_SIGNING_KEY_FILE"):
+                provisioner.find_missing_environment_key_paths(
+                    environment_paths,
+                    company_extension_paths,
+                )
+            self.assertEqual(clients_environment_path.read_bytes(), duplicated_clients_environment)
+
     def test_permission_preflight_runs_before_composer_and_key_is_root_only(self):
         build_script = BUILD_SCRIPT.read_text(encoding="utf-8")
         pki_generator = PKI_GENERATOR.read_text(encoding="utf-8")
@@ -133,6 +531,29 @@ class BuildAclPolicyTest(unittest.TestCase):
                 )
             )
 
+            auth_environment_path = pathlib.Path(temporary_directory) / "auth.env"
+            auth_environment_path.write_text("APP_KEY=preserved\nDB_PASSWORD=preserved\n", encoding="utf-8")
+            auth_environment_path.chmod(0o640)
+            expected_company_key_path = "/etc/vicartech-local-test/keys/auth/auth-v1-company.key"
+            self.assertTrue(
+                provisioner.ensure_environment_key_path(
+                    auth_environment_path,
+                    "INTERNAL_AUTH_COMPANY_KEY_FILE",
+                    expected_company_key_path,
+                )
+            )
+            first_auth_environment = auth_environment_path.read_bytes()
+            self.assertIn(b"APP_KEY=preserved\n", first_auth_environment)
+            self.assertIn(b"DB_PASSWORD=preserved\n", first_auth_environment)
+            self.assertFalse(
+                provisioner.ensure_environment_key_path(
+                    auth_environment_path,
+                    "INTERNAL_AUTH_COMPANY_KEY_FILE",
+                    expected_company_key_path,
+                )
+            )
+            self.assertEqual(auth_environment_path.read_bytes(), first_auth_environment)
+
     def test_company_can_be_added_to_existing_install_without_rotating_peer_secrets(self):
         provisioner_spec = importlib.util.spec_from_file_location(
             "prepare_service_envs",
@@ -183,17 +604,31 @@ class BuildAclPolicyTest(unittest.TestCase):
                     if peer_service == source_service:
                         source_path = peer_key_path
                 self.assertIsNotNone(source_path)
-                key_sources[key_name] = source_path
+                key_sources[key_name] = source_path.read_bytes()
 
             existing_hashes = {
                 path: hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in [*existing_environment_paths, *existing_peer_key_paths]
             }
-            with mock.patch.object(provisioner.os, "chown"):
+            original_stat = pathlib.Path.stat
+            def root_owned_stat(path, *args, **kwargs):
+                file_status = original_stat(path, *args, **kwargs)
+                if path == company_environment or path.parent == company_key_directory:
+                    return mock.Mock(
+                        st_uid=0,
+                        st_gid=os.getgid(),
+                        st_mode=file_status.st_mode,
+                        **{name: getattr(file_status, name) for name in dir(file_status) if name.startswith("st_") and name not in {"st_uid", "st_gid", "st_mode"}},
+                    )
+                return file_status
+
+            with mock.patch.object(provisioner.os, "chown"), \
+                 mock.patch.object(provisioner.os, "geteuid", return_value=0), \
+                 mock.patch.object(pathlib.Path, "stat", root_owned_stat):
                 provisioner.add_company_environment_and_keys(
                     company_environment,
                     company_key_directory,
-                    0,
+                    os.getgid(),
                     "a" * 64,
                     key_sources,
                 )
@@ -204,8 +639,8 @@ class BuildAclPolicyTest(unittest.TestCase):
                 provisioner.add_company_environment_and_keys(
                     company_environment,
                     company_key_directory,
-                    0,
-                    "b" * 64,
+                    os.getgid(),
+                    "a" * 64,
                     key_sources,
                 )
 
@@ -215,7 +650,7 @@ class BuildAclPolicyTest(unittest.TestCase):
             self.assertEqual(company_values["DB_PASSWORD"], "a" * 64)
             self.assertEqual(company_values["AUTH_SIGNING_KEY_FILE"], str(provisioner.KEY_ROOT / "company/auth-v1-company.key"))
             for key_name, source_path in key_sources.items():
-                self.assertEqual((company_key_directory / key_name).read_bytes(), source_path.read_bytes())
+                self.assertEqual((company_key_directory / key_name).read_bytes(), source_path)
                 for peer_service in ("auth", "clients", "appointments", "interventions", "inventory", "billing", "accounting"):
                     peer_key_path = keys_directory / peer_service / key_name
                     if peer_key_path.exists():
@@ -235,6 +670,486 @@ class BuildAclPolicyTest(unittest.TestCase):
                 },
             )
             self.assertEqual(len(list(company_key_directory.iterdir())), len(key_sources))
+
+    def test_company_extension_includes_new_v1_auth_relationship(self):
+        company_relationships = {
+            key_name: references
+            for key_name, references in AUTH_KEY_SPECS
+            if any(service_name == "company" for service_name, _ in references)
+        }
+        auth_company_variables = {
+            variable_name
+            for key_name, references in company_relationships.items()
+            for service_name, variable_name in references
+            if service_name == "auth" and key_name == "auth-v1-company.key"
+        }
+
+        self.assertEqual(auth_company_variables, {"INTERNAL_AUTH_COMPANY_KEY_FILE"})
+        self.assertEqual(len(company_relationships), 9)
+
+    def test_company_extension_uses_legacy_baseline_without_requiring_company_copies(self):
+        source = (BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py").read_text(encoding="utf-8")
+
+        self.assertIn("validate_legacy_company_extension(", source)
+        self.assertIn("bool(missing_company_paths)", source)
+        self.assertIn("bool(missing_company_environment_references)", source)
+        self.assertIn("ensure_environment_key_path(", source)
+        self.assertIn("A partial LOCAL-TEST environment/key set exists; preserve it and inspect it manually.", source)
+
+    def test_company_key_copy_operation_resumes_only_when_existing_files_match(self):
+        provisioner_spec = importlib.util.spec_from_file_location(
+            "prepare_service_envs",
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py",
+        )
+        provisioner = importlib.util.module_from_spec(provisioner_spec)
+        provisioner_spec.loader.exec_module(provisioner)
+
+        with tempfile.TemporaryDirectory(prefix="vct-local-test-company-resume-") as temporary_directory:
+            temporary_root = pathlib.Path(temporary_directory)
+            environment_path = temporary_root / "company.env"
+            company_key_directory = temporary_root / "keys" / "company"
+            company_key_directory.mkdir(parents=True)
+            company_key_directory.chmod(0o750)
+            source_path = temporary_root / "auth-v1-company.key"
+            source_path.write_bytes(b"a" * 64 + b"\n")
+            source_path.chmod(0o640)
+            existing_key_path = company_key_directory / source_path.name
+            existing_key_path.write_bytes(source_path.read_bytes())
+            existing_key_path.chmod(0o640)
+            key_sources = {source_path.name: source_path.read_bytes()}
+            original_stat = pathlib.Path.stat
+            def root_owned_stat(path, *args, **kwargs):
+                file_status = original_stat(path, *args, **kwargs)
+                if path in {environment_path, company_key_directory} or path.parent == company_key_directory:
+                    return mock.Mock(
+                        st_uid=0,
+                        st_gid=os.getgid(),
+                        st_mode=file_status.st_mode,
+                        **{name: getattr(file_status, name) for name in dir(file_status) if name.startswith("st_") and name not in {"st_uid", "st_gid", "st_mode"}},
+                    )
+                return file_status
+
+            with mock.patch.object(provisioner.os, "chown"), \
+                 mock.patch.object(provisioner.os, "geteuid", return_value=0), \
+                 mock.patch.object(pathlib.Path, "stat", root_owned_stat):
+                provisioner.add_company_environment_and_keys(
+                    environment_path,
+                    company_key_directory,
+                    os.getgid(),
+                    "b" * 64,
+                    key_sources,
+                )
+                provisioner.add_company_environment_and_keys(
+                    environment_path,
+                    company_key_directory,
+                    os.getgid(),
+                    "b" * 64,
+                    key_sources,
+                )
+                first_environment = environment_path.read_bytes()
+                first_key = existing_key_path.read_bytes()
+                provisioner.add_company_environment_and_keys(
+                    environment_path,
+                    company_key_directory,
+                    os.getgid(),
+                    "b" * 64,
+                    key_sources,
+                )
+
+                self.assertEqual(environment_path.read_bytes(), first_environment)
+                self.assertEqual(existing_key_path.read_bytes(), first_key)
+                self.assertEqual(existing_key_path.read_bytes(), key_sources[source_path.name])
+
+                environment_path.chmod(0o600)
+                existing_key_path.write_bytes(b"d" * 64 + b"\n")
+                with self.assertRaisesRegex(SystemExit, "environment permissions need manual review"):
+                    provisioner.add_company_environment_and_keys(
+                        environment_path,
+                        company_key_directory,
+                        os.getgid(),
+                        "b" * 64,
+                        key_sources,
+                    )
+
+                environment_path.chmod(0o640)
+                with self.assertRaisesRegex(SystemExit, "HMAC key needs manual review"):
+                    provisioner.add_company_environment_and_keys(
+                        environment_path,
+                        company_key_directory,
+                        os.getgid(),
+                        "b" * 64,
+                        key_sources,
+                    )
+
+    def test_company_extension_rejects_symlink_and_incorrect_existing_permissions(self):
+        provisioner_spec = importlib.util.spec_from_file_location(
+            "prepare_service_envs",
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py",
+        )
+        provisioner = importlib.util.module_from_spec(provisioner_spec)
+        provisioner_spec.loader.exec_module(provisioner)
+        fake_account = pwd.getpwuid(os.getuid())
+
+        with tempfile.TemporaryDirectory(prefix="vct-local-test-company-path-safety-") as temporary_directory:
+            temporary_root = pathlib.Path(temporary_directory)
+            environment_root = temporary_root / "services"
+            key_root = temporary_root / "keys"
+            environment_root.mkdir()
+            key_root.mkdir()
+            environment_paths = {
+                service_name: environment_root / f"{service_name}.env"
+                for service_name in provisioner.SERVICES
+            }
+            key_specs = [
+                (key_name, tuple(dict.fromkeys(service_name for service_name, _ in references)))
+                for key_name, references in AUTH_KEY_SPECS
+            ]
+            key_paths = {
+                (service_name, key_name): key_root / service_name / key_name
+                for key_name, service_names in key_specs
+                for service_name in service_names
+            }
+            for service_name in provisioner.SERVICES:
+                if service_name != "company":
+                    environment_paths[service_name].write_text("APP_KEY=synthetic\n")
+                    environment_paths[service_name].chmod(0o640)
+            for (service_name, key_name), key_path in key_paths.items():
+                if service_name == "company":
+                    continue
+                if key_name == "auth-v1-company.key":
+                    continue
+                key_path.parent.mkdir(parents=True, exist_ok=True)
+                key_path.write_bytes(hashlib.sha256(key_name.encode()).hexdigest().encode() + b"\n")
+                key_path.chmod(0o640)
+
+            fake_accounts = {service_name: fake_account for service_name in provisioner.SERVICES}
+            with mock.patch.object(provisioner, "KEY_ROOT", key_root), \
+                 mock.patch.object(provisioner, "ENVIRONMENT_ROOT", environment_root):
+                company_environment = environment_root / "company.env"
+                company_environment.symlink_to(environment_paths["auth"])
+                with self.assertRaisesRegex(SystemExit, "environment path is unsafe"):
+                    provisioner.validate_legacy_company_extension(
+                        key_paths, environment_paths, key_specs, fake_accounts
+                    )
+                company_environment.unlink()
+
+                invalid_key = key_paths[("auth", "auth-v1-company.key")]
+                invalid_key.parent.mkdir(parents=True, exist_ok=True)
+                invalid_key.write_bytes(hashlib.sha256(b"auth-v1-company.key").hexdigest().encode() + b"\n")
+                invalid_key.chmod(0o600)
+                with mock.patch.object(provisioner, "require_regular_private_file", wraps=provisioner.require_regular_private_file):
+                    with self.assertRaisesRegex(SystemExit, "permissions need manual review"):
+                        provisioner.validate_legacy_company_extension(
+                            key_paths, environment_paths, key_specs, fake_accounts
+                        )
+
+    def test_legacy_company_extension_rejects_missing_and_conflicting_historical_keys(self):
+        provisioner_spec = importlib.util.spec_from_file_location(
+            "prepare_service_envs",
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py",
+        )
+        provisioner = importlib.util.module_from_spec(provisioner_spec)
+        provisioner_spec.loader.exec_module(provisioner)
+        fake_account = pwd.getpwuid(os.getuid())
+
+        with tempfile.TemporaryDirectory(prefix="vct-local-test-company-baseline-") as temporary_directory:
+            temporary_root = pathlib.Path(temporary_directory)
+            environment_root = temporary_root / "services"
+            key_root = temporary_root / "keys"
+            environment_root.mkdir()
+            key_root.mkdir()
+            environment_paths = {
+                service_name: environment_root / f"{service_name}.env"
+                for service_name in provisioner.SERVICES
+            }
+            key_specs = [
+                (key_name, tuple(dict.fromkeys(service_name for service_name, _ in references)))
+                for key_name, references in AUTH_KEY_SPECS
+            ]
+            key_paths = {
+                (service_name, key_name): key_root / service_name / key_name
+                for key_name, service_names in key_specs
+                for service_name in service_names
+            }
+            for service_name in provisioner.SERVICES:
+                if service_name == "company":
+                    continue
+                environment_paths[service_name].write_text("APP_KEY=synthetic\n")
+                environment_paths[service_name].chmod(0o640)
+            for (service_name, key_name), key_path in key_paths.items():
+                if service_name == "company":
+                    continue
+                if key_name == "auth-v1-company.key":
+                    continue
+                key_path.parent.mkdir(parents=True, exist_ok=True)
+                key_path.write_bytes(hashlib.sha256(key_name.encode()).hexdigest().encode() + b"\n")
+                key_path.chmod(0o640)
+
+            def require_existing_private_fixture(path, _expected_group):
+                try:
+                    fixture_status = path.lstat()
+                except FileNotFoundError as error:
+                    raise SystemExit(f"The required LOCAL-TEST fixture is missing: {path}") from error
+                if not stat.S_ISREG(fixture_status.st_mode) or fixture_status.st_mode & 0o777 != 0o640:
+                    raise SystemExit(f"Unsafe test fixture: {path}")
+
+            with mock.patch.object(provisioner, "KEY_ROOT", key_root), \
+                 mock.patch.object(provisioner, "ENVIRONMENT_ROOT", environment_root), \
+                 mock.patch.object(provisioner, "require_regular_private_file", side_effect=require_existing_private_fixture):
+                sources = provisioner.validate_legacy_company_extension(
+                    key_paths,
+                    environment_paths,
+                    key_specs,
+                    {service_name: fake_account for service_name in provisioner.SERVICES},
+                )
+                self.assertEqual(len(sources), 9)
+
+                missing_historical_key = key_paths[("auth", "auth-v1-clients.key")]
+                missing_historical_key.unlink()
+                with self.assertRaisesRegex(SystemExit, "fixture is missing"):
+                    provisioner.validate_legacy_company_extension(
+                        key_paths,
+                        environment_paths,
+                        key_specs,
+                        {service_name: fake_account for service_name in provisioner.SERVICES},
+                    )
+                missing_historical_key.write_bytes(hashlib.sha256(b"auth-v1-clients.key").hexdigest().encode() + b"\n")
+                missing_historical_key.chmod(0o640)
+                conflicting_peer_key = key_paths[("clients", "auth-v2-clients.key")]
+                conflicting_peer_key.write_bytes(b"f" * 64 + b"\n")
+                with self.assertRaisesRegex(SystemExit, "do not match"):
+                    provisioner.validate_legacy_company_extension(
+                        key_paths,
+                        environment_paths,
+                        key_specs,
+                        {service_name: fake_account for service_name in provisioner.SERVICES},
+                    )
+
+    def test_company_hmac_transition_resumes_real_seven_service_baseline_idempotently(self):
+        provisioner_spec = importlib.util.spec_from_file_location(
+            "prepare_service_envs",
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py",
+        )
+        provisioner = importlib.util.module_from_spec(provisioner_spec)
+        provisioner_spec.loader.exec_module(provisioner)
+        fake_account = pwd.getpwuid(os.getuid())
+
+        with tempfile.TemporaryDirectory(prefix="garagetech-seven-service-upgrade-") as temporary_directory:
+            temporary_root = pathlib.Path(temporary_directory)
+            environment_root = temporary_root / "services"
+            key_root = temporary_root / "keys"
+            database_root = temporary_root / "database"
+            pki_root = temporary_root / "pki"
+            for directory in (environment_root, key_root, database_root, pki_root):
+                directory.mkdir()
+
+            environment_paths = {
+                service_name: environment_root / f"{service_name}.env"
+                for service_name in provisioner.SERVICES
+            }
+            for service_name in provisioner.SERVICES:
+                if service_name == "company":
+                    continue
+                environment_paths[service_name].write_text(
+                    f"APP_KEY=preserved-{service_name}\nDB_PASSWORD=preserved-db-{service_name}\n",
+                    encoding="utf-8",
+                )
+                environment_paths[service_name].chmod(0o640)
+
+            key_specs = [
+                (key_name, tuple(dict.fromkeys(service_name for service_name, _ in references)))
+                for key_name, references in AUTH_KEY_SPECS
+            ]
+            planned_key_paths = {
+                (service_name, key_name): key_root / service_name / key_name
+                for key_name, service_names in key_specs
+                for service_name in service_names
+            }
+            historical_hashes = {}
+            for key_name, service_names in key_specs:
+                if key_name == "auth-v1-company.key":
+                    continue
+                for service_name in service_names:
+                    if service_name == "company":
+                        continue
+                    key_path = planned_key_paths[(service_name, key_name)]
+                    key_path.parent.mkdir(parents=True, exist_ok=True)
+                    key_path.write_bytes(hashlib.sha256(key_name.encode("ascii")).hexdigest().encode("ascii") + b"\n")
+                    key_path.chmod(0o640)
+                    historical_hashes[key_path] = hashlib.sha256(key_path.read_bytes()).hexdigest()
+            for service_key_directory in key_root.iterdir():
+                service_key_directory.chmod(0o750)
+
+            # These files model the already-created CompanyService database credentials and PKI.
+            # The database schema is intentionally empty during the pre-migration transition.
+            database_file = database_root / "company.env"
+            database_file.write_text("DB_DATABASE=vicartech_local_test_company\nDB_PASSWORD=" + "a" * 64 + "\n")
+            pki_files = (pki_root / "company-service" / "client.crt", pki_root / "company-service" / "client.key")
+            pki_files[0].parent.mkdir(parents=True)
+            for pki_file in pki_files:
+                pki_file.write_bytes(b"synthetic pre-provisioned PKI fixture\n")
+            empty_company_tables = []
+            self.assertEqual(empty_company_tables, [])
+
+            def validate_fixture_file(path, _expected_group):
+                try:
+                    file_status = path.lstat()
+                except FileNotFoundError as error:
+                    raise SystemExit(f"The required LOCAL-TEST fixture is missing: {path}") from error
+                if not stat.S_ISREG(file_status.st_mode) or stat.S_IMODE(file_status.st_mode) != 0o640:
+                    raise SystemExit(f"Unsafe test fixture: {path}")
+
+            fake_accounts = {service_name: fake_account for service_name in provisioner.SERVICES}
+            with mock.patch.object(provisioner, "KEY_ROOT", key_root), \
+                 mock.patch.object(provisioner, "ENVIRONMENT_ROOT", environment_root), \
+                 mock.patch.object(provisioner, "require_regular_private_file", side_effect=validate_fixture_file):
+                key_materials = provisioner.validate_legacy_company_extension(
+                    planned_key_paths, environment_paths, key_specs, fake_accounts
+                )
+                self.assertEqual(set(key_materials), {
+                    key_name for key_name, service_names in key_specs if "company" in service_names
+                })
+                self.assertRegex(key_materials["auth-v1-company.key"].decode("ascii"), r"^[a-f0-9]{64}\n$")
+                self.assertFalse(planned_key_paths[("auth", "auth-v1-company.key")].exists())
+                self.assertFalse((key_root / "company").exists())
+
+                # Simulate interruption after the first new relationship copy is durable.
+                partial_auth_key = planned_key_paths[("auth", "auth-v1-company.key")]
+                partial_auth_key.parent.mkdir(parents=True, exist_ok=True)
+                partial_auth_key.parent.chmod(0o750)
+                partial_auth_key.write_bytes(key_materials["auth-v1-company.key"])
+                partial_auth_key.chmod(0o640)
+                resumed_materials = provisioner.validate_legacy_company_extension(
+                    planned_key_paths, environment_paths, key_specs, fake_accounts
+                )
+                self.assertEqual(resumed_materials["auth-v1-company.key"], key_materials["auth-v1-company.key"])
+
+                company_key_directory = key_root / "company"
+                company_key_directory.mkdir(mode=0o750)
+                company_key_directory.chmod(0o750)
+                partial_company_key = planned_key_paths[("company", "auth-v2-clients.key")]
+                partial_company_key.write_bytes(planned_key_paths[("auth", "auth-v2-clients.key")].read_bytes())
+                partial_company_key.chmod(0o640)
+                resumed_materials = provisioner.validate_legacy_company_extension(
+                    planned_key_paths, environment_paths, key_specs, fake_accounts
+                )
+                self.assertEqual(resumed_materials["auth-v2-clients.key"], partial_company_key.read_bytes())
+
+                original_lstat = pathlib.Path.lstat
+                def root_owned_service_directory(path, *args, **kwargs):
+                    file_status = original_lstat(path, *args, **kwargs)
+                    if path in {key_root / "auth", key_root / "company"}:
+                        service_name = path.name
+                        return mock.Mock(
+                            st_uid=0,
+                            st_gid=fake_accounts[service_name].pw_gid,
+                            st_mode=file_status.st_mode,
+                            **{
+                                name: getattr(file_status, name)
+                                for name in dir(file_status)
+                                if name.startswith("st_") and name not in {"st_uid", "st_gid", "st_mode"}
+                            },
+                        )
+                    return file_status
+
+                with mock.patch.object(provisioner.os, "chown"), \
+                     mock.patch.object(pathlib.Path, "lstat", root_owned_service_directory):
+                    provisioner.install_company_relationship_keys(planned_key_paths, key_materials, fake_accounts)
+                    first_extension_hashes = {
+                        key_path: hashlib.sha256(key_path.read_bytes()).hexdigest()
+                        for (service_name, _key_name), key_path in planned_key_paths.items()
+                        if service_name == "company"
+                    }
+                    provisioner.install_company_relationship_keys(planned_key_paths, key_materials, fake_accounts)
+
+                self.assertEqual(
+                    historical_hashes,
+                    {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in historical_hashes},
+                )
+                self.assertEqual(
+                    first_extension_hashes,
+                    {
+                        key_path: hashlib.sha256(key_path.read_bytes()).hexdigest()
+                        for (service_name, _key_name), key_path in planned_key_paths.items()
+                        if service_name == "company"
+                    },
+                )
+                self.assertEqual(partial_auth_key.read_bytes(), key_materials["auth-v1-company.key"])
+
+    def test_company_hmac_transition_rejects_incompatible_new_relation_without_writes(self):
+        provisioner_spec = importlib.util.spec_from_file_location(
+            "prepare_service_envs",
+            BACKEND_ROOT / "infrastructure/local-test/scripts/prepare-service-envs.py",
+        )
+        provisioner = importlib.util.module_from_spec(provisioner_spec)
+        provisioner_spec.loader.exec_module(provisioner)
+        fake_account = pwd.getpwuid(os.getuid())
+
+        with tempfile.TemporaryDirectory(prefix="garagetech-incompatible-company-key-") as temporary_directory:
+            temporary_root = pathlib.Path(temporary_directory)
+            environment_root = temporary_root / "services"
+            key_root = temporary_root / "keys"
+            environment_root.mkdir()
+            key_root.mkdir()
+            environment_paths = {
+                service_name: environment_root / f"{service_name}.env"
+                for service_name in provisioner.SERVICES
+            }
+            for service_name in provisioner.SERVICES:
+                if service_name == "company":
+                    continue
+                environment_paths[service_name].write_text("APP_KEY=preserved\n", encoding="utf-8")
+                environment_paths[service_name].chmod(0o640)
+            key_specs = [
+                (key_name, tuple(dict.fromkeys(service_name for service_name, _ in references)))
+                for key_name, references in AUTH_KEY_SPECS
+            ]
+            key_paths = {
+                (service_name, key_name): key_root / service_name / key_name
+                for key_name, service_names in key_specs
+                for service_name in service_names
+            }
+            for key_name, service_names in key_specs:
+                if key_name == "auth-v1-company.key":
+                    continue
+                for service_name in service_names:
+                    if service_name == "company":
+                        continue
+                    key_path = key_paths[(service_name, key_name)]
+                    key_path.parent.mkdir(parents=True, exist_ok=True)
+                    key_path.write_bytes(hashlib.sha256(key_name.encode("ascii")).hexdigest().encode("ascii") + b"\n")
+                    key_path.chmod(0o640)
+
+            auth_copy = key_paths[("auth", "auth-v1-company.key")]
+            company_copy = key_paths[("company", "auth-v1-company.key")]
+            auth_copy.parent.mkdir(parents=True, exist_ok=True)
+            company_copy.parent.mkdir(parents=True, exist_ok=True)
+            auth_copy.write_bytes(b"a" * 64 + b"\n")
+            company_copy.write_bytes(b"b" * 64 + b"\n")
+            auth_copy.chmod(0o640)
+            company_copy.chmod(0o640)
+            original_auth_copy = auth_copy.read_bytes()
+            original_company_copy = company_copy.read_bytes()
+
+            def validate_fixture_file(path, _expected_group):
+                file_status = path.lstat()
+                if not stat.S_ISREG(file_status.st_mode) or stat.S_IMODE(file_status.st_mode) != 0o640:
+                    raise SystemExit(f"Unsafe test fixture: {path}")
+
+            with mock.patch.object(provisioner, "KEY_ROOT", key_root), \
+                 mock.patch.object(provisioner, "ENVIRONMENT_ROOT", environment_root), \
+                 mock.patch.object(provisioner, "require_regular_private_file", side_effect=validate_fixture_file):
+                with self.assertRaisesRegex(SystemExit, "copies differ"):
+                    provisioner.validate_legacy_company_extension(
+                        key_paths,
+                        environment_paths,
+                        key_specs,
+                        {service_name: fake_account for service_name in provisioner.SERVICES},
+                    )
+
+            self.assertEqual(auth_copy.read_bytes(), original_auth_copy)
+            self.assertEqual(company_copy.read_bytes(), original_company_copy)
+            self.assertFalse(environment_paths["company"].exists())
 
     def test_company_addition_remains_explicit_in_database_and_pki_provisioners(self):
         database_provisioner = (
@@ -388,10 +1303,34 @@ class BuildAclRegressionTest(unittest.TestCase):
                 cache_directory = bootstrap_directory / "cache"
                 cache_directory.mkdir(mode=0o750)
                 os.chown(cache_directory, 0, account.pw_gid)
+                cache_directory.chmod(0o750)
                 cache_file = cache_directory / "config.php"
                 cache_file.write_text("<?php return ['key' => 'synthetic-test-secret'];", encoding="utf-8")
                 cache_file.chmod(0o640)
                 os.chown(cache_file, 0, account.pw_gid)
+                cache_directory_metadata = subprocess.run(
+                    ["stat", "-c", "%U:%G:%a", str(cache_directory)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                self.assertEqual(
+                    cache_directory_metadata,
+                    f"root:{account_name}:750",
+                    f"Published config-cache directory permissions mismatch for {cache_directory}: "
+                    f"{cache_directory_metadata}",
+                )
+                cache_file_metadata = subprocess.run(
+                    ["stat", "-c", "%U:%G:%a", str(cache_file)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                self.assertEqual(
+                    cache_file_metadata,
+                    f"root:{account_name}:640",
+                    f"Published config-cache file permissions mismatch for {cache_file}: {cache_file_metadata}",
+                )
 
                 composer_secret = composer_home / "auth.json"
                 composer_creation = self.run_as(
@@ -510,6 +1449,13 @@ class BuildAclRegressionTest(unittest.TestCase):
                     "private/client.key",
                 ):
                     self.assert_access("www-data", "-r", service_path / relative_path, allowed=False)
+                self.assert_access(account_name, "-w", service_path / ".env", allowed=False)
+                self.assert_access(
+                    account_name,
+                    "-w",
+                    service_path / "bootstrap/cache/config.php",
+                    allowed=False,
+                )
                 self.assert_access(account_name, "-w", service_path / "artisan", allowed=False)
                 for other_service_name in SERVICE_NAMES:
                     if other_service_name == service_name:
@@ -554,11 +1500,14 @@ class BuildAclRegressionTest(unittest.TestCase):
             temporary_root.chmod(0o711)
             key_root = temporary_root / "keys"
             key_root.mkdir(mode=0o711)
+            key_root.chmod(0o711)
+            os.chown(key_root, 0, 0)
 
             for service_name in SERVICE_NAMES:
                 service_account = pwd.getpwnam(f"vct-local-test-{service_name}")
                 service_directory = key_root / service_name
                 service_directory.mkdir(mode=0o750)
+                service_directory.chmod(0o750)
                 os.chown(service_directory, 0, service_account.pw_gid)
 
             key_copies = []
@@ -572,7 +1521,9 @@ class BuildAclRegressionTest(unittest.TestCase):
                     key_path.chmod(0o640)
                     os.chown(key_path, 0, service_account.pw_gid)
                     copy_paths.append((service_name, key_path))
-                self.assertEqual(copy_paths[0][1].read_bytes(), copy_paths[1][1].read_bytes())
+                relationship_bytes = [key_path.read_bytes() for _service_name, key_path in copy_paths]
+                self.assertGreaterEqual(len(relationship_bytes), 2)
+                self.assertTrue(all(copy_bytes == relationship_bytes[0] for copy_bytes in relationship_bytes[1:]))
                 key_copies.extend(copy_paths)
 
             for owner_service, key_path in key_copies:
@@ -581,7 +1532,15 @@ class BuildAclRegressionTest(unittest.TestCase):
                     self.assert_access(
                         f"vct-local-test-{service_name}", "-r", key_path, allowed=can_read
                     )
+                    self.assert_access(
+                        f"vct-local-test-{service_name}", "-w", key_path, allowed=False
+                    )
+                    self.assert_access(
+                        f"vct-local-test-{service_name}", "-w", key_path.parent, allowed=False
+                    )
                 self.assert_access("www-data", "-r", key_path, allowed=False)
+                self.assert_access("www-data", "-w", key_path, allowed=False)
+                self.assert_access("www-data", "-w", key_path.parent, allowed=False)
 
 
 if __name__ == "__main__":

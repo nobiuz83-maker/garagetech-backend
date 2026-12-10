@@ -25,14 +25,17 @@ class InstallConfigsIdempotencyTest(unittest.TestCase):
     def test_repeated_nginx_config_install_preserves_existing_parent_modes(self):
         with tempfile.TemporaryDirectory(prefix="vct-local-test-config-idempotency-") as temporary_directory:
             temporary_root = pathlib.Path(temporary_directory)
-            configuration_root = temporary_root / "etc/vicartech-local-test"
+            etc_directory = temporary_root / "etc"
+            configuration_root = etc_directory / "vicartech-local-test"
             sites_directory = configuration_root / "sites"
             systemd_directory = temporary_root / "etc/systemd/system"
             source_directory = temporary_root / "source"
-            configuration_root.mkdir(parents=True)
+            etc_directory.mkdir()
+            configuration_root.mkdir()
             sites_directory.mkdir()
             systemd_directory.mkdir(parents=True)
             source_directory.mkdir()
+            etc_directory.chmod(0o711)
             configuration_root.chmod(0o711)
             sites_directory.chmod(0o750)
             systemd_directory.chmod(0o755)
@@ -75,6 +78,7 @@ class InstallConfigsIdempotencyTest(unittest.TestCase):
                 text=True,
             )
 
+            self.assertEqual(etc_directory.stat().st_mode & 0o777, 0o711)
             self.assertEqual(configuration_root.stat().st_mode & 0o777, 0o711)
             self.assertEqual(sites_directory.stat().st_mode & 0o777, 0o750)
             self.assertEqual(systemd_directory.stat().st_mode & 0o777, 0o755)
@@ -123,7 +127,8 @@ class InstallConfigsIdentityAccessTest(unittest.TestCase):
     def test_repeated_install_keeps_service_environment_access_isolated(self):
         with tempfile.TemporaryDirectory(prefix="vct-local-test-config-access-") as temporary_directory:
             temporary_root = pathlib.Path(temporary_directory)
-            configuration_root = temporary_root / "etc/vicartech-local-test"
+            etc_directory = temporary_root / "etc"
+            configuration_root = etc_directory / "vicartech-local-test"
             services_directory = configuration_root / "services"
             sites_directory = configuration_root / "sites"
             systemd_directory = temporary_root / "etc/systemd/system"
@@ -132,6 +137,8 @@ class InstallConfigsIdentityAccessTest(unittest.TestCase):
                 directory.mkdir(parents=True, exist_ok=True)
             os.chown(temporary_root, 0, 0)
             temporary_root.chmod(0o711)
+            os.chown(etc_directory, 0, 0)
+            etc_directory.chmod(0o711)
             os.chown(configuration_root, 0, 0)
             configuration_root.chmod(0o711)
             os.chown(services_directory, 0, 0)
@@ -184,6 +191,7 @@ class InstallConfigsIdentityAccessTest(unittest.TestCase):
                 text=True,
             )
 
+            self.assertEqual(etc_directory.stat().st_mode & 0o777, 0o711)
             self.assertEqual(configuration_root.stat().st_mode & 0o777, 0o711)
             self.assertEqual(services_directory.stat().st_mode & 0o777, 0o711)
             for service_name in SERVICE_NAMES:

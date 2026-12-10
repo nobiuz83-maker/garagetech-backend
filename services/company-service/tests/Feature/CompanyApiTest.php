@@ -264,8 +264,17 @@ final class CompanyApiTest extends TestCase
             $this->artisan('company:import-legacy', ['file' => $exportFile, '--apply' => true])->assertSuccessful();
 
             $this->assertDatabaseCount('companies', 1);
+            $this->assertDatabaseHas('companies', [
+                'id' => $companyId,
+                'display_name' => 'Garage migré',
+                'status' => 'active',
+                'authorization_version' => 3,
+            ]);
+            $this->assertDatabaseCount('company_memberships', 1);
             $this->assertDatabaseHas('company_memberships', ['id' => $membershipId, 'user_id' => '17']);
+            $this->assertDatabaseCount('company_membership_roles', 1);
             $this->assertDatabaseHas('company_membership_roles', ['id' => $roleId, 'membership_id' => $membershipId, 'role_id' => 'owner']);
+            $this->assertDatabaseCount('company_permission_grants', 1);
             $this->assertDatabaseHas('company_permission_grants', ['id' => $grantId, 'permission' => 'identity.members.manage']);
         } finally {
             unlink($exportFile);

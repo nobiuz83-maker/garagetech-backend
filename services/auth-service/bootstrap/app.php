@@ -21,6 +21,7 @@ return Application::configure(basePath: dirname(__DIR__))
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
     )
+    ->withCommands()
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->prepend(PreventAuthenticationCaching::class);
         $middleware->alias(['internal.identity-caller' => RequireInternalIdentityCaller::class]);

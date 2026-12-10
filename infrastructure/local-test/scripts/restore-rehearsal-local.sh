@@ -20,30 +20,18 @@ command -v age >/dev/null || fail "The age package is unavailable."
 temporary_directory="$(mktemp -d /run/vicartech-local-test-restore.XXXXXX)"
 chmod 0700 "$temporary_directory"
 trap 'rm -rf -- "$temporary_directory"' EXIT
+[[ -s "$encrypted_backup.sha256" ]] || fail "The encrypted backup checksum sidecar is missing."
+backup_directory="$(dirname -- "$encrypted_backup")"
+backup_basename="$(basename -- "$encrypted_backup")"
+(
+  cd "$backup_directory"
+  sha256sum --check --status "$backup_basename.sha256"
+) || fail "The encrypted backup checksum does not match its sidecar."
 age --decrypt --identity "$identity_file" --output "$temporary_directory/backup.tar.gz" "$encrypted_backup"
-
-python3 - "$temporary_directory/backup.tar.gz" <<'PY'
-import pathlib
-import sys
-import tarfile
-
-allowed_files = {
-    'manifest.json',
-    'local-test-storage.tar.gz',
-    'local-test-configuration.tar.gz',
-    'current-release.json',
-}
-with tarfile.open(sys.argv[1], 'r:gz') as archive:
-    for member in archive.getmembers():
-        path = pathlib.PurePosixPath(member.name)
-        if path.is_absolute() or '..' in path.parts or not (member.isfile() or member.isdir()):
-            raise SystemExit('Backup contains an unsafe archive entry; nothing was restored.')
-        if path.parts and path.parts[0] == 'databases':
-            if len(path.parts) != 2 or not path.name.startswith('vicartech_local_test_') or not path.name.endswith('.sql'):
-                raise SystemExit('Backup contains an unexpected database dump; nothing was restored.')
-        elif path.parts and path.parts[0] not in allowed_files and path.parts[0] != '.':
-            raise SystemExit('Backup contains an unexpected top-level entry; nothing was restored.')
-PY
+python3 "$(dirname -- "$0")/validate_local_test_backup.py" \
+  "$temporary_directory/backup.tar.gz" --mode historical --print-databases \
+  > "$temporary_directory/database-names.txt" \
+  || fail "The decrypted backup is not an exact valid seven- or eight-service LOCAL-TEST backup."
 
 tar -xzf "$temporary_directory/backup.tar.gz" -C "$temporary_directory"
 [[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("environment", ""))' "$temporary_directory/manifest.json")" == local-test ]] \
@@ -66,8 +54,10 @@ restore_id="$(date -u +%Y%m%d%H%M%S)"
 restore_storage_root="$application_root/restore-rehearsals/$restore_id"
 [[ ! -e "$restore_storage_root" ]] || fail "Isolated storage target already exists; no files were overwritten."
 restore_databases=()
-for service_name in auth clients appointments interventions inventory billing accounting company; do
-  source_database="vicartech_local_test_$service_name"
+while IFS= read -r source_database; do
+  [[ "$source_database" =~ ^vicartech_local_test_(auth|clients|appointments|interventions|inventory|billing|accounting|company)$ ]] \
+    || fail "The validated archive returned an unexpected database name."
+  service_name="${source_database#vicartech_local_test_}"
   target_database="vicartech_local_test_restore_${restore_id}_$service_name"
   source_dump="$temporary_directory/databases/$source_database.sql"
   [[ -s "$source_dump" ]] || fail "Backup is missing $source_database.sql."
@@ -78,9 +68,13 @@ for service_name in auth clients appointments interventions inventory billing ac
   mariadb --user=root "$target_database" < "$source_dump"
   table_count="$(mariadb --user=root --batch --skip-column-names -e \
     "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$target_database'")"
-  [[ "$table_count" -gt 0 ]] || fail "Isolated restore $target_database has no tables."
+  if [[ "$service_name" == company && "$table_count" -eq 0 ]]; then
+    printf '%s\n' 'CompanyService has no tables yet; the empty pre-migration schema was restored successfully.'
+  else
+    [[ "$table_count" -gt 0 ]] || fail "Isolated restore $target_database has no tables."
+  fi
   restore_databases+=("$target_database")
-done
+done < "$temporary_directory/database-names.txt"
 
 install -d -o root -g root -m 0700 "$restore_storage_root"
 tar --same-owner -xzf "$temporary_directory/local-test-storage.tar.gz" -C "$restore_storage_root"

@@ -133,8 +133,12 @@ def validate_hmac_key_file(
         is_authorized_copy_owner = reader_name == service_name and reader_name in authorized_service_names
         check_access(reader_account, "-x", service_directory, is_authorized_copy_owner)
         check_access(reader_account, "-r", key_path, is_authorized_copy_owner)
+        check_access(reader_account, "-w", service_directory, False)
+        check_access(reader_account, "-w", key_path, False)
     check_access(WWW_DATA, "-x", service_directory, False)
     check_access(WWW_DATA, "-r", key_path, False)
+    check_access(WWW_DATA, "-w", service_directory, False)
+    check_access(WWW_DATA, "-w", key_path, False)
     return key_path
 
 
@@ -181,29 +185,28 @@ def main() -> None:
 
     seen_key_contents: dict[bytes, str] = {}
     for key_name, references in AUTH_KEY_SPECS:
-        paired_paths: list[pathlib.Path] = []
+        authorized_services = {service_name for service_name, _environment_variable in references}
+        service_key_paths: dict[str, pathlib.Path] = {}
         for service_name, _environment_variable in references:
-            paired_paths.append(
-                validate_hmac_key_file(
+            if service_name not in service_key_paths:
+                service_key_paths[service_name] = validate_hmac_key_file(
                     service_name,
                     key_name,
-                    {service_name},
+                    authorized_services,
                     accounts,
                 )
-            )
-        if len(paired_paths) != 2:
-            stop(f"Expected exactly two service-local copies for the HMAC relationship key {key_name}.")
-        first_copy = paired_paths[0].read_bytes()
-        second_copy = paired_paths[1].read_bytes()
-        if first_copy != second_copy:
-            stop(f"The two service-local copies of the paired HMAC secret do not match: {key_name}.")
-        if first_copy in seen_key_contents:
-            stop(f"The HMAC material is reused between {seen_key_contents[first_copy]} and {key_name}.")
-        seen_key_contents[first_copy] = key_name
+        if set(service_key_paths) != authorized_services or len(service_key_paths) < 2:
+            stop(f"The HMAC reader matrix is invalid for relationship key {key_name}.")
+        relationship_copies = [key_path.read_bytes() for key_path in service_key_paths.values()]
+        if any(key_copy != relationship_copies[0] for key_copy in relationship_copies[1:]):
+            stop(f"The authorized service-local copies do not match for HMAC relationship key {key_name}.")
+        if relationship_copies[0] in seen_key_contents:
+            stop(f"The HMAC material is reused between {seen_key_contents[relationship_copies[0]]} and {key_name}.")
+        seen_key_contents[relationship_copies[0]] = key_name
 
     check_access(WWW_DATA, "-r", ENVIRONMENT_ROOT / "clients.env", False)
-    print("All interservice HMAC key references and the eight service-local key copies passed access checks.")
-    print("Each pair has matching bytes; only its intended service accounts can read their respective copies.")
+    print("All interservice HMAC key references and service-local copies passed the eight-service access checks.")
+    print("Every relationship has matching copies; only its declared participant accounts can read their own copies.")
 
 
 if __name__ == "__main__":
