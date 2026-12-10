@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\FreezeInterventionInventoryController;
 use App\Http\Controllers\Api\InterventionPartsController;
 use App\Http\Controllers\Api\InventoryProductController;
+use App\Http\Controllers\Api\InventoryPurchaseController;
 use App\Http\Controllers\Api\InventorySupplierController;
 use App\Http\Controllers\Api\PreviewInterventionInventoryController;
 use Illuminate\Support\Facades\Route;
@@ -21,6 +22,8 @@ Route::middleware(['company.boundary', 'company.permission:inventory.read'])->pr
     Route::get('inventory/interventions/{intervention}/lines', [InterventionPartsController::class, 'index']);
     Route::get('inventory/suppliers', [InventorySupplierController::class, 'index']);
     Route::get('inventory/suppliers/{supplier}', [InventorySupplierController::class, 'show']);
+    Route::get('inventory/purchases', [InventoryPurchaseController::class, 'index']);
+    Route::get('inventory/locations', [InventoryPurchaseController::class, 'locations']);
 });
 Route::middleware(['company.boundary', 'company.permission:inventory.suppliers.manage'])->prefix('v1')->group(function (): void {
     Route::post('inventory/suppliers/import', [InventorySupplierController::class, 'import']);
@@ -37,4 +40,10 @@ Route::middleware(['company.boundary', 'company.permission:inventory.catalog.man
 Route::middleware(['company.boundary', 'company.permission:inventory.stock.adjust'])->prefix('v1')->group(function (): void {
     Route::post('inventory/products/{product}/adjustments', [InventoryProductController::class, 'adjust']);
     Route::post('inventory/interventions/{intervention}/lines/{line}/reverse', [InterventionPartsController::class, 'reverse']);
+});
+Route::middleware(['company.boundary', 'company.permission:inventory.purchases.manage'])->prefix('v1')->group(function (): void {
+    Route::post('inventory/locations', [InventoryPurchaseController::class, 'storeLocation']);
+    Route::post('inventory/purchases', [InventoryPurchaseController::class, 'store']);
+    Route::put('inventory/purchases/{purchase}', [InventoryPurchaseController::class, 'update']);
+    Route::post('inventory/purchases/{purchase}/receipts', [InventoryPurchaseController::class, 'receive']);
 });
