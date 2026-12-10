@@ -172,6 +172,31 @@ final class InventorySupplierApiTest extends TestCase
             ->assertJsonPath('data.skipped', 1);
     }
 
+    public function test_local_supplier_import_rolls_back_when_an_identifier_belongs_to_another_company(): void
+    {
+        $otherCompanyId = (string) Str::uuid();
+        DB::table('company_subjects')->insert(['company_id' => $otherCompanyId, 'status' => 'active', 'directory_version' => 1]);
+        $conflictingSupplierId = (string) Str::uuid();
+        InventorySupplier::create([
+            ...$this->supplierAttributes($this->supplierPayload($conflictingSupplierId)),
+            'company_id' => $otherCompanyId,
+        ]);
+
+        $validSupplierId = (string) Str::uuid();
+        $payload = ['suppliers' => [
+            [...$this->supplierPayload($validSupplierId), 'createdAt' => now()->toISOString(), 'updatedAt' => now()->toISOString()],
+            [...$this->supplierPayload($conflictingSupplierId), 'createdAt' => now()->toISOString(), 'updatedAt' => now()->toISOString()],
+        ]];
+
+        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')
+            ->withHeader('Idempotency-Key', 'supplier-import-conflict-'.Str::uuid())
+            ->postJson('/api/v1/inventory/suppliers/import', $payload)
+            ->assertConflict();
+
+        $this->assertDatabaseMissing('inventory_suppliers', ['id' => $validSupplierId]);
+        $this->assertDatabaseCount('inventory_suppliers', 1);
+    }
+
     /** @return array<string, mixed> */
     private function supplierPayload(string $supplierId): array
     {
