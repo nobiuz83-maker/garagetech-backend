@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\FreezeInterventionInventoryController;
 use App\Http\Controllers\Api\InterventionPartsController;
 use App\Http\Controllers\Api\InventoryProductController;
+use App\Http\Controllers\Api\InventorySupplierController;
 use App\Http\Controllers\Api\PreviewInterventionInventoryController;
 use Illuminate\Support\Facades\Route;
 
@@ -18,6 +19,12 @@ Route::middleware(['company.boundary', 'company.permission:inventory.read'])->pr
     Route::get('inventory/products/{product}', [InventoryProductController::class, 'show']);
     Route::get('inventory/products/{product}/movements', [InventoryProductController::class, 'movements']);
     Route::get('inventory/interventions/{intervention}/lines', [InterventionPartsController::class, 'index']);
+    Route::get('inventory/suppliers', [InventorySupplierController::class, 'index']);
+    Route::get('inventory/suppliers/{supplier}', [InventorySupplierController::class, 'show']);
+});
+Route::middleware(['company.boundary', 'company.permission:inventory.suppliers.manage'])->prefix('v1')->group(function (): void {
+    Route::post('inventory/suppliers', [InventorySupplierController::class, 'store']);
+    Route::put('inventory/suppliers/{supplier}', [InventorySupplierController::class, 'update']);
 });
 Route::middleware(['company.boundary', 'company.permission:inventory.stock.consume'])->prefix('v1')->group(function (): void {
     Route::post('inventory/interventions/{intervention}/lines', [InterventionPartsController::class, 'store']);
