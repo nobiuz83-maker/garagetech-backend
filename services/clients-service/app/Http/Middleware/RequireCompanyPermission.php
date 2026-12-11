@@ -3,7 +3,6 @@
 namespace App\Http\Middleware;
 
 use App\Auth\SecurityFailure;
-use App\Services\CompanyProjection;
 use App\Services\RemoteCompanyIdentity;
 use App\Services\SecurityAudit;
 use Closure;
@@ -13,7 +12,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 final class RequireCompanyPermission
 {
-    public function __construct(private RemoteCompanyIdentity $identity, private CompanyProjection $companies, private SecurityAudit $audit) {}
+    public function __construct(private RemoteCompanyIdentity $identity, private SecurityAudit $audit) {}
 
     public function handle(Request $request, Closure $next, string ...$permissions): Response
     {
@@ -31,7 +30,6 @@ final class RequireCompanyPermission
             }
         }
         $actor = $this->identity->verify($request, $permissions, $read ? 'resource.read' : 'resource.write');
-        $this->companies->requireActive($actor);
         Auth::forgetGuards();
         $request->attributes->set('company_actor', $actor);
         Auth::shouldUse('company-identity');

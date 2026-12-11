@@ -153,6 +153,21 @@ services:
     mem_limit: 384m
     healthcheck: *mariadb-healthcheck
 
+  database-company:
+    image: ${MARIADB_IMAGE:-mariadb:10.6.28-ubi9}
+    restart: unless-stopped
+    command: ["--innodb-buffer-pool-size=128M", "--max-connections=40"]
+    environment:
+      MARIADB_DATABASE: vicartech_company
+      MARIADB_USER: vicartech_company_app
+      MARIADB_PASSWORD_FILE: /run/secrets/company_db_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/mariadb_root_password
+    secrets: [company_db_password, mariadb_root_password]
+    volumes: [company_data:/var/lib/mysql]
+    networks: [company_data]
+    mem_limit: 384m
+    healthcheck: *mariadb-healthcheck
+
   auth-service:
     <<: *laravel-defaults
     image: ghcr.io/${GHCR_OWNER:?Set GHCR_OWNER}/vicartech-auth-service:${BACKEND_IMAGE_TAG:?Set BACKEND_IMAGE_TAG}
@@ -173,6 +188,7 @@ services:
       DB_PASSWORD_FILE: /run/secrets/auth_db_password
       INTERNAL_AUTH_CLIENTS_KEY_FILE: /run/secrets/internal_auth_clients_key
       INTERNAL_AUTH_APPOINTMENTS_KEY_FILE: /run/secrets/internal_auth_appointments_key
+      INTERNAL_AUTH_COMPANY_KEY_FILE: /run/secrets/internal_auth_company_key
       INTERNAL_AUTH_V2_CLIENTS_KEY_FILE: /run/secrets/v2_clients_key
       INTERNAL_AUTH_V2_APPOINTMENTS_KEY_FILE: /run/secrets/v2_appointments_key
       INTERNAL_AUTH_V2_INTERVENTIONS_KEY_FILE: /run/secrets/v2_interventions_key
@@ -184,6 +200,7 @@ services:
       - auth_db_password
       - internal_auth_clients_key
       - internal_auth_appointments_key
+      - internal_auth_company_key
       - v2_clients_key
       - v2_appointments_key
       - v2_interventions_key
@@ -219,6 +236,11 @@ services:
       AUTH_V2_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
       AUTH_V2_SIGNING_KEY_FILE: /run/secrets/v2_clients_key
       APPOINTMENTS_RELATIONSHIP_KEY_FILE: /run/secrets/appointments_relationship_key
+      COMPANY_SERVICE_URL: https://company-service:8443
+      COMPANY_CA_CERTIFICATE_FILE: /run/vicartech-tls/ca.crt
+      COMPANY_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
+      COMPANY_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
+      COMPANY_SIGNING_KEY_FILE: /run/secrets/v2_clients_key
     secrets: [clients_app_key, clients_db_password, auth_v1_clients_key, v2_clients_key, appointments_relationship_key, internal_ca_cert, gateway_client_cert]
     networks: [application, outbound, clients_data]
     depends_on:
@@ -253,6 +275,11 @@ services:
       AUTH_V2_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
       AUTH_V2_SIGNING_KEY_FILE: /run/secrets/v2_appointments_key
       AUTH_V2_CA_CERTIFICATE_FILE: /run/vicartech-tls/ca.crt
+      COMPANY_SERVICE_URL: https://company-service:8443
+      COMPANY_CA_CERTIFICATE_FILE: /run/vicartech-tls/ca.crt
+      COMPANY_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
+      COMPANY_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
+      COMPANY_SIGNING_KEY_FILE: /run/secrets/v2_appointments_key
       CLIENTS_SERVICE_URL: https://clients-service:8443
       CLIENTS_RELATIONSHIP_KEY_FILE: /run/secrets/appointments_relationship_key
       COMPANY_SECURITY_ENABLED: "true"
@@ -288,6 +315,11 @@ services:
       AUTH_V2_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
       AUTH_V2_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
       AUTH_V2_SIGNING_KEY_FILE: /run/secrets/v2_interventions_key
+      COMPANY_SERVICE_URL: https://company-service:8443
+      COMPANY_CA_CERTIFICATE_FILE: /run/vicartech-tls/ca.crt
+      COMPANY_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
+      COMPANY_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
+      COMPANY_SIGNING_KEY_FILE: /run/secrets/v2_interventions_key
       INTERVENTION_CLIENTS_URL: https://clients-service:8443
       INTERVENTION_APPOINTMENTS_URL: https://appointments-service:8443
       INTERVENTION_CLIENTS_CA_FILE: /run/vicartech-tls/ca.crt
@@ -321,6 +353,11 @@ services:
       AUTH_V2_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
       AUTH_V2_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
       AUTH_V2_SIGNING_KEY_FILE: /run/secrets/v2_inventory_key
+      COMPANY_SERVICE_URL: https://company-service:8443
+      COMPANY_CA_CERTIFICATE_FILE: /run/vicartech-tls/ca.crt
+      COMPANY_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
+      COMPANY_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
+      COMPANY_SIGNING_KEY_FILE: /run/secrets/v2_inventory_key
       INVENTORY_INTERVENTIONS_URL: https://interventions-service:8443
       INVENTORY_INTERVENTIONS_CA_FILE: /run/vicartech-tls/ca.crt
       INVENTORY_INTERVENTIONS_CERT_FILE: /run/vicartech-tls/client.crt
@@ -355,6 +392,11 @@ services:
       AUTH_V2_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
       AUTH_V2_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
       AUTH_V2_SIGNING_KEY_FILE: /run/secrets/v2_billing_key
+      COMPANY_SERVICE_URL: https://company-service:8443
+      COMPANY_CA_CERTIFICATE_FILE: /run/vicartech-tls/ca.crt
+      COMPANY_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
+      COMPANY_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
+      COMPANY_SIGNING_KEY_FILE: /run/secrets/v2_billing_key
       BILLING_INTERVENTIONS_URL: https://interventions-service:8443
       BILLING_INTERVENTIONS_CA_FILE: /run/vicartech-tls/ca.crt
       BILLING_INTERVENTIONS_CERT_FILE: /run/vicartech-tls/client.crt
@@ -390,6 +432,11 @@ services:
       AUTH_V2_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
       AUTH_V2_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
       AUTH_V2_SIGNING_KEY_FILE: /run/secrets/v2_accounting_key
+      COMPANY_SERVICE_URL: https://company-service:8443
+      COMPANY_CA_CERTIFICATE_FILE: /run/vicartech-tls/ca.crt
+      COMPANY_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
+      COMPANY_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
+      COMPANY_SIGNING_KEY_FILE: /run/secrets/v2_accounting_key
     secrets: [accounting_app_key, accounting_db_password, v2_accounting_key]
     networks: [application, outbound, accounting_data]
     depends_on:
@@ -397,6 +444,53 @@ services:
       auth-service: {condition: service_healthy}
     volumes:
       - ${PRODUCTION_SECRETS_DIR}/tls/accounting-service:/run/vicartech-tls:ro
+    mem_limit: 640m
+    healthcheck: *laravel-healthcheck
+
+  company-service:
+    <<: *laravel-defaults
+    image: ghcr.io/${GHCR_OWNER:?Set GHCR_OWNER}/vicartech-company-service:${BACKEND_IMAGE_TAG:?Set BACKEND_IMAGE_TAG}
+    environment:
+      <<: *laravel-environment
+      APP_NAME: ViCarTech Company Service
+      APP_KEY_FILE: /run/secrets/company_app_key
+      DB_CONNECTION: mysql
+      DB_HOST: database-company
+      DB_PORT: "3306"
+      DB_DATABASE: vicartech_company
+      DB_USERNAME: vicartech_company_app
+      DB_PASSWORD_FILE: /run/secrets/company_db_password
+      AUTH_CLIENT_CERTIFICATE_FILE: /run/vicartech-tls/client.crt
+      AUTH_CLIENT_KEY_FILE: /run/vicartech-tls/client.key
+      AUTH_SIGNING_KEY_FILE: /run/secrets/internal_auth_company_key
+      INTERNAL_AUTH_V2_CLIENTS_KEY_FILE: /run/secrets/v2_clients_key
+      INTERNAL_AUTH_V2_APPOINTMENTS_KEY_FILE: /run/secrets/v2_appointments_key
+      INTERNAL_AUTH_V2_INTERVENTIONS_KEY_FILE: /run/secrets/v2_interventions_key
+      INTERNAL_AUTH_V2_INVENTORY_KEY_FILE: /run/secrets/v2_inventory_key
+      INTERNAL_AUTH_V2_BILLING_KEY_FILE: /run/secrets/v2_billing_key
+      INTERNAL_AUTH_V2_ACCOUNTING_KEY_FILE: /run/secrets/v2_accounting_key
+    secrets:
+      - company_app_key
+      - company_db_password
+      - internal_auth_company_key
+      - v2_clients_key
+      - v2_appointments_key
+      - v2_interventions_key
+      - v2_inventory_key
+      - v2_billing_key
+      - v2_accounting_key
+      - internal_ca_cert
+      - gateway_client_cert
+      - source: company_server_cert
+        target: auth_server_cert
+      - source: company_server_key
+        target: auth_server_key
+    networks: [application, outbound, company_data]
+    depends_on:
+      database-company: {condition: service_healthy}
+      auth-service: {condition: service_healthy}
+    volumes:
+      - ${PRODUCTION_SECRETS_DIR}/tls/company-service:/run/vicartech-tls:ro
     mem_limit: 640m
     healthcheck: *laravel-healthcheck
 
@@ -437,6 +531,7 @@ services:
       inventory-service: {condition: service_healthy}
       billing-service: {condition: service_healthy}
       accounting-service: {condition: service_healthy}
+      company-service: {condition: service_healthy}
     mem_limit: 192m
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/gateway-health"]
@@ -530,6 +625,8 @@ networks:
     internal: true
   accounting_data:
     internal: true
+  company_data:
+    internal: true
 
 volumes:
   auth_data: {name: vicartech_production_auth_data}
@@ -539,6 +636,7 @@ volumes:
   inventory_data: {name: vicartech_production_inventory_data}
   billing_data: {name: vicartech_production_billing_data}
   accounting_data: {name: vicartech_production_accounting_data}
+  company_data: {name: vicartech_production_company_data}
   appointments_documents: {name: vicartech_production_appointments_documents}
   billing_logos: {name: vicartech_production_billing_logos}
   letsencrypt: {name: vicartech_production_letsencrypt}
@@ -560,8 +658,12 @@ secrets:
   billing_db_password: {file: "${PRODUCTION_SECRETS_DIR}/billing_db_password"}
   accounting_app_key: {file: "${PRODUCTION_SECRETS_DIR}/accounting_app_key"}
   accounting_db_password: {file: "${PRODUCTION_SECRETS_DIR}/accounting_db_password"}
+  company_app_key: {file: "${PRODUCTION_SECRETS_DIR}/company_app_key"}
+  company_db_password: {file: "${PRODUCTION_SECRETS_DIR}/company_db_password"}
   internal_auth_clients_key: {file: "${PRODUCTION_SECRETS_DIR}/internal_auth_clients_key"}
   internal_auth_appointments_key: {file: "${PRODUCTION_SECRETS_DIR}/internal_auth_appointments_key"}
+  internal_auth_company_key: {file: "${PRODUCTION_SECRETS_DIR}/internal_auth_company_key"}
+  auth_v1_company_key: {file: "${PRODUCTION_SECRETS_DIR}/internal_auth_company_key"}
   auth_v1_clients_key: {file: "${PRODUCTION_SECRETS_DIR}/internal_auth_clients_key"}
   auth_v1_appointments_key: {file: "${PRODUCTION_SECRETS_DIR}/internal_auth_appointments_key"}
   appointments_relationship_key: {file: "${PRODUCTION_SECRETS_DIR}/appointments_relationship_key"}
@@ -577,3 +679,5 @@ secrets:
   internal_ca_cert: {file: "${PRODUCTION_SECRETS_DIR}/tls/auth-service/ca.crt"}
   gateway_client_cert: {file: "${PRODUCTION_SECRETS_DIR}/tls/gateway/client.crt"}
   gateway_client_key: {file: "${PRODUCTION_SECRETS_DIR}/tls/gateway/client.key"}
+  company_server_cert: {file: "${PRODUCTION_SECRETS_DIR}/tls/company-service/server.crt"}
+  company_server_key: {file: "${PRODUCTION_SECRETS_DIR}/tls/company-service/server.key"}

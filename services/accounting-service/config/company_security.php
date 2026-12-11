@@ -16,5 +16,4 @@ return [
     'nonce_seconds' => (int) env('INTERNAL_V2_NONCE_SECONDS', 90),
     // No caller gains a capability until its endpoint and purpose are explicitly implemented.
     'callers' => [],
-    'distinct_author_permissions' => [],
 ];

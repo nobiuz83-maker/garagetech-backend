@@ -46,7 +46,11 @@ class CompanySecurityMariaDbTest extends TestCase
             } else {
                 DB::table('company_subjects')->insert(['company_id' => $companyId, 'status' => 'active', 'directory_version' => 1]);
                 DB::table('company_security_policies')->insert(['company_id' => $companyId, 'version' => 1, 'data' => '{"schemaVersion":1,"distinctAuthorPermissions":{}}']);
-                $this->expectConstraintFailure(fn () => DB::table('company_security_policies')->insert(['company_id' => (string) Str::uuid(), 'version' => 1, 'data' => '{"schemaVersion":1}']));
+                $unregisteredCompanyId = (string) Str::uuid();
+                DB::table('company_security_policies')->insert(['company_id' => $unregisteredCompanyId, 'version' => 1, 'data' => '{"schemaVersion":1,"distinctAuthorPermissions":{}}']);
+                $this->assertDatabaseHas('company_security_policies', ['company_id' => $unregisteredCompanyId]);
+                $this->assertNoCompanySubjectForeignKeys();
+                $this->expectConstraintFailure(fn () => DB::table('company_security_policies')->insert(['company_id' => (string) Str::uuid(), 'version' => 1, 'data' => '{invalid-json}']));
             }
             $audit = ['id' => (string) Str::uuid(), 'company_id' => $companyId, 'actor_subject' => '17', 'request_id' => (string) Str::uuid(), 'action' => 'synthetic.validation', 'details' => '{"schemaVersion":1}', 'occurred_at' => now()];
             DB::table('company_security_audits')->insert($audit);
@@ -72,6 +76,15 @@ class CompanySecurityMariaDbTest extends TestCase
             $this->fail('MariaDB must enforce the schema constraint.');
         } catch (QueryException $failure) {
             $this->assertContains($failure->errorInfo[1], [1062, 1452, 4025]);
+        }
+    }
+
+    private function assertNoCompanySubjectForeignKeys(): void
+    {
+        foreach (\Schema::getTableListing() as $tableName) {
+            $references = collect(\Schema::getForeignKeys($tableName))
+                ->where('foreign_table', 'company_subjects');
+            $this->assertCount(0, $references, "{$tableName} must not reference the local company projection.");
         }
     }
 }

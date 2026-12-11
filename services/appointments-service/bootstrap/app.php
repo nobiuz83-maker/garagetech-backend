@@ -4,7 +4,6 @@ use App\Auth\SecurityFailure;
 use App\Http\Middleware\CompanySecurityBoundary;
 use App\Http\Middleware\RequireCompanyPermission;
 use App\Http\Middleware\VerifyCompanyMachine;
-use App\Http\Middleware\VerifyRemoteIdentity;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -22,11 +21,9 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        $middleware->prependToPriorityList(SubstituteBindings::class, VerifyRemoteIdentity::class);
         $middleware->prependToPriorityList(SubstituteBindings::class, RequireCompanyPermission::class);
         $middleware->prependToPriorityList(RequireCompanyPermission::class, CompanySecurityBoundary::class);
         $middleware->alias([
-            'remote.identity' => VerifyRemoteIdentity::class,
             'company.boundary' => CompanySecurityBoundary::class,
             'company.permission' => RequireCompanyPermission::class,
             'company.machine' => VerifyCompanyMachine::class,

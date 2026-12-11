@@ -14,10 +14,11 @@ class CompanySecurityMariaDbTest extends TestCase
         if (getenv('LOT1_MARIADB_ENABLED') !== 'true') {
             $this->markTestSkipped('Requires a separately provisioned, isolated LOT 1 MariaDB instance.');
         }
-        $service = config('company_security.service_name');
+        $service = config('company_security.service_name', 'auth-service');
         $shortName = str_replace('-service', '', $service);
         $database = $shortName === 'auth' ? 'auth_db' : 'lot1_'.$shortName;
-        $this->assertSame('lot1_'.$shortName, getenv('LOT1_MARIADB_USER'));
+        $databaseUser = 'lot1_'.$shortName;
+        $this->assertSame($databaseUser, getenv('LOT1_MARIADB_USER'));
         config()->set('database.connections.lot1_validation', [
             'driver' => 'mariadb', 'url' => null,
             'host' => getenv('LOT1_MARIADB_HOST') ?: null,

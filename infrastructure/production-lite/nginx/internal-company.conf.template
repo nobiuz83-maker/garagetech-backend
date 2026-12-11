@@ -1,0 +1,36 @@
+# Install one server block per service name on 127.0.0.1:8443.
+# Replace SERVICE_NAME and SERVICE_ROOT. Do not make this listener public.
+server {
+    listen 127.0.0.1:8443 ssl;
+    server_name SERVICE_NAME.internal SERVICE_NAME;
+    root SERVICE_ROOT/public;
+    ssl_certificate /etc/vicartech/tls/SERVICE_NAME/server.crt;
+    ssl_certificate_key /etc/vicartech/tls/SERVICE_NAME/server.key;
+    ssl_client_certificate /etc/vicartech/tls/ca.crt;
+    ssl_verify_client on;
+    ssl_verify_depth 1;
+
+    location = /__internal-mtls-health {
+        if ($ssl_client_s_dn_cn != "gateway") { return 403; }
+        return 204;
+    }
+
+    location ~ ^/api/internal/v1/companies/[0-9a-fA-F-]+/authorization$ {
+        if ($request_method != POST) { return 403; }
+        if ($ssl_client_s_dn_cn !~ "^(clients-service|appointments-service|interventions-service|inventory-service|billing-service|accounting-service)$") { return 403; }
+        try_files $uri @laravel;
+    }
+
+    location / {
+        if ($ssl_client_s_dn_cn != "gateway") { return 403; }
+        try_files $uri @laravel;
+    }
+    location = /index.php { return 404; }
+    location @laravel {
+        include /etc/nginx/snippets/vicartech/fastcgi-laravel.conf;
+        fastcgi_param SCRIPT_FILENAME SERVICE_ROOT/public/index.php;
+        fastcgi_param DOCUMENT_ROOT SERVICE_ROOT/public;
+        fastcgi_pass unix:/run/php/php8.3-fpm-SERVICE_NAME.sock;
+    }
+    location ~ /\. { deny all; }
+}

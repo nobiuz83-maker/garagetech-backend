@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Auth\CompanyActor;
 use App\Auth\SecurityFailure;
 use App\Models\InventoryInterventionLine;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 final class FreezeInterventionInventory
@@ -33,12 +34,11 @@ final class FreezeInterventionInventory
     public function freeze(CompanyActor $actor, array $intervention, string $invoiceId, int $laborSubtotalCents, ?string $expectedLinesHash = null): array
     {
         return DB::transaction(function () use ($actor, $intervention, $invoiceId, $laborSubtotalCents, $expectedLinesHash): array {
-            DB::table('company_subjects')->where('company_id', $actor->companyId)->lockForUpdate()->first();
             DB::table('inventory_intervention_references')->insertOrIgnore([
                 'company_id' => $actor->companyId, 'intervention_id' => $intervention['id'],
                 'client_id' => $intervention['clientId'], 'vehicle_id' => $intervention['vehicleId'],
             ]);
-            $reference = DB::table('inventory_intervention_references')->where('company_id', $actor->companyId)->where('intervention_id', $intervention['id'])->first();
+            $reference = DB::table('inventory_intervention_references')->where('company_id', $actor->companyId)->where('intervention_id', $intervention['id'])->lockForUpdate()->first();
             if ($reference->client_id !== $intervention['clientId'] || $reference->vehicle_id !== $intervention['vehicleId']) {
                 throw new SecurityFailure('INTERVENTION_REFERENCE_CONFLICT', 409);
             }
@@ -74,12 +74,12 @@ final class FreezeInterventionInventory
     }
 
     /** @return list<array<string, mixed>> */
-    private function serializeLines(\Illuminate\Support\Collection $lines): array
+    private function serializeLines(Collection $lines): array
     {
         return $lines->map(fn (InventoryInterventionLine $line): array => [
-                'id' => $line->id, 'productId' => $line->product_id, 'sku' => $line->sku,
-                'nameFr' => $line->name_fr, 'nameEn' => $line->name_en,
-                'quantityUnits' => $line->quantity_units, 'unitPriceCents' => $line->unit_price_cents, 'totalCents' => $line->total_cents,
-            ])->all();
+            'id' => $line->id, 'productId' => $line->product_id, 'sku' => $line->sku,
+            'nameFr' => $line->name_fr, 'nameEn' => $line->name_en,
+            'quantityUnits' => $line->quantity_units, 'unitPriceCents' => $line->unit_price_cents, 'totalCents' => $line->total_cents,
+        ])->all();
     }
 }

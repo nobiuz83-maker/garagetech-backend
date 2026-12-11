@@ -1,30 +1,14 @@
 <?php
 
-use App\Auth\AuthenticatedActor;
 use App\Http\Controllers\Api\ClientController;
 use App\Http\Controllers\Api\ClientImportController;
 use App\Http\Controllers\Api\ClientRestoreController;
 use App\Http\Controllers\Api\VehicleController;
 use App\Http\Controllers\Internal\AppointmentReferenceController;
 use App\Http\Middleware\VerifyInternalServiceRequest;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/health', fn (): array => ['service' => 'clients-service', 'status' => 'ok']);
-
-Route::get('/internal/identity-check', function (Request $request): array {
-    /** @var AuthenticatedActor $actor */
-    $actor = $request->attributes->get('authenticated_actor');
-
-    return ['subject' => $actor->subject];
-})->middleware('remote.identity:clients.read');
-
-Route::post('/internal/identity-check', function (Request $request): array {
-    /** @var AuthenticatedActor $actor */
-    $actor = $request->attributes->get('authenticated_actor');
-
-    return ['subject' => $actor->subject];
-})->middleware('remote.identity:clients.write');
 
 Route::middleware(['company.boundary', 'company.permission:clients.read'])->prefix('v1')->group(function (): void {
     Route::get('clients', [ClientController::class, 'index']);

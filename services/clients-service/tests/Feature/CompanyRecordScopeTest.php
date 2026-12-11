@@ -41,6 +41,34 @@ final class CompanyRecordScopeTest extends TestCase
         $this->assertSame([$newClientId], $scope->clients(Client::query(), $this->actor($vicartechCompanyId))->orderBy('id')->pluck('id')->all());
     }
 
+    public function test_client_records_can_reference_a_company_without_a_local_company_projection(): void
+    {
+        if (! in_array(config('database.default'), ['mysql', 'mariadb'], true)) {
+            $this->markTestSkipped('The foreign-key removal contract is verified against isolated MariaDB.');
+        }
+
+        $companyId = (string) Str::uuid();
+        $clientId = (string) Str::uuid();
+
+        $this->assertDatabaseMissing('company_subjects', ['company_id' => $companyId]);
+        DB::table('owner_subjects')->insert(['subject_id' => 1]);
+
+        DB::table('clients')->insert([
+            'id' => $clientId,
+            'user_id' => 1,
+            'company_id' => $companyId,
+            'first_name' => 'Garage',
+            'last_name' => 'Customer',
+            'phone' => '',
+            'email' => '',
+            'data' => json_encode(['schemaVersion' => 1], JSON_THROW_ON_ERROR),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->assertDatabaseHas('clients', ['id' => $clientId, 'company_id' => $companyId]);
+    }
+
     private function actor(string $companyId): CompanyActor
     {
         return new CompanyActor('1', $companyId, (string) Str::uuid(), 1, ['clients.read'], (string) Str::uuid());

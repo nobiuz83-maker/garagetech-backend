@@ -41,10 +41,6 @@ final class CompanyCommercialSettings
         $newLogoPath = null;
         $oldLogoPath = null;
         DB::transaction(function () use ($companyId, $settings, &$newLogoPath, &$oldLogoPath): void {
-            $company = DB::table('company_subjects')->where('company_id', $companyId)->lockForUpdate()->first();
-            if ($company === null || $company->status !== 'active') {
-                throw new SecurityFailure('COMPANY_NOT_ACTIVE', 403);
-            }
             $existing = DB::table('company_commercial_settings')->where('company_id', $companyId)->lockForUpdate()->first();
             if (($existing === null ? 0 : (int) $existing->version) !== $settings['version']) {
                 throw new SecurityFailure('SETTINGS_VERSION_CONFLICT', 409);
@@ -89,14 +85,21 @@ final class CompanyCommercialSettings
 
     private function logoUrl(?object $record): ?string
     {
-        if ($record === null) return null;
-        if (! empty($record->logo_path)) return url('/api/v1/company-logo/'.$record->company_id);
+        if ($record === null) {
+            return null;
+        }
+        if (! empty($record->logo_path)) {
+            return url('/api/v1/company-logo/'.$record->company_id);
+        }
+
         return $record->logo_data === null ? null : 'data:'.$record->logo_mime.';base64,'.$record->logo_data;
     }
 
     private function storeLogo(string $companyId, ?string $logo): ?string
     {
-        if ($logo === null || $logo === '') return null;
+        if ($logo === null || $logo === '') {
+            return null;
+        }
         if (! preg_match('/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+\/=]+)$/D', $logo, $matches)) {
             throw ValidationException::withMessages(['logo' => 'LOGO_INVALID']);
         }
@@ -104,20 +107,28 @@ final class CompanyCommercialSettings
         if ($bytes === false || strlen($bytes) > 500000 || strlen($bytes) === 0) {
             throw ValidationException::withMessages(['logo' => 'LOGO_INVALID']);
         }
-        $extension = match ($matches[1]) { 'jpeg' => 'jpg', 'png' => 'png', 'webp' => 'webp' };
+        $extension = match ($matches[1]) {
+            'jpeg' => 'jpg', 'png' => 'png', 'webp' => 'webp'
+        };
         $path = $companyId.'/'.Str::uuid().'.'.$extension;
         Storage::disk('company_logos')->put($path, $bytes);
+
         return $path;
     }
 
     public function logoFile(string $companyId): ?array
     {
         $record = DB::table('company_commercial_settings')->where('company_id', $companyId)->first();
-        if ($record === null) return null;
+        if ($record === null) {
+            return null;
+        }
         if (! empty($record->logo_path) && Storage::disk('company_logos')->exists($record->logo_path)) {
             return ['contents' => Storage::disk('company_logos')->get($record->logo_path), 'mime' => Storage::disk('company_logos')->mimeType($record->logo_path) ?: 'application/octet-stream'];
         }
-        if ($record->logo_data !== null) return ['contents' => base64_decode($record->logo_data, true) ?: '', 'mime' => $record->logo_mime];
+        if ($record->logo_data !== null) {
+            return ['contents' => base64_decode($record->logo_data, true) ?: '', 'mime' => $record->logo_mime];
+        }
+
         return null;
     }
 

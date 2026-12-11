@@ -20,5 +20,4 @@ return [
             'capabilities' => ['inventory.invoice.freeze'],
         ],
     ],
-    'distinct_author_permissions' => [],
 ];

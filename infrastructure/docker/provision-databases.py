@@ -14,6 +14,7 @@ SERVICE_NAMES = (
     "inventory",
     "billing",
     "accounting",
+    "company",
 )
 DATABASE_CONTAINER = "vicartech-microservices-stage1-database-1"
 

@@ -40,7 +40,7 @@ timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 temporary_directory="$(mktemp -d "$production_root/.backup.XXXXXX")"
 trap 'rm -rf "$temporary_directory"' EXIT
 
-database_services=(auth clients appointments interventions inventory billing accounting)
+database_services=(auth clients appointments interventions inventory billing accounting company)
 for database_service in "${database_services[@]}"; do
   database_name="vicartech_${database_service}"
   compose exec -T "database-${database_service}" sh -eu -c '
@@ -63,6 +63,7 @@ tar -czf "$archive_path" -C "$temporary_directory" \
   vicartech_auth.sql vicartech_clients.sql vicartech_appointments.sql \
   vicartech_interventions.sql vicartech_inventory.sql vicartech_billing.sql \
   vicartech_accounting.sql vicartech_production_appointments_documents.tar.gz \
+  vicartech_company.sql \
   vicartech_production_billing_logos.tar.gz
 
 encrypted_backup="$backup_directory/vicartech-production-${timestamp}.tar.gz.age"

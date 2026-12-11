@@ -18,7 +18,6 @@ final class ConsumeInterventionPart
     public function consume(CompanyActor $actor, array $intervention, array $input): InventoryInterventionLine
     {
         return DB::transaction(function () use ($actor, $intervention, $input): InventoryInterventionLine {
-            DB::table('company_subjects')->where('company_id', $actor->companyId)->lockForUpdate()->first();
             if (DB::table('inventory_intervention_invoice_locks')->where('company_id', $actor->companyId)->where('intervention_id', $intervention['id'])->exists()) {
                 throw new SecurityFailure('INTERVENTION_INVOICED', 409);
             }

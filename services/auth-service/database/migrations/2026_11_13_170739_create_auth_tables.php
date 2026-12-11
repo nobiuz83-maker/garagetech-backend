@@ -9,10 +9,10 @@ return new class extends Migration
 {
     public function up(): void
     {
-        if (DB::connection()->getDatabaseName() !== 'auth_db'
+        if (! in_array(DB::connection()->getDatabaseName(), ['auth_db', 'vicartech_local_test_auth'], true)
             && ! (DB::connection()->getDriverName() === 'sqlite'
                 && DB::connection()->getDatabaseName() === ':memory:')) {
-            throw new LogicException('Auth migrations may run only against auth_db.');
+            throw new LogicException('Auth migrations may run only against auth_db or vicartech_local_test_auth.');
         }
 
         Schema::create('users', function (Blueprint $table): void {

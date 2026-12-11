@@ -7,7 +7,7 @@ USER root
 WORKDIR /var/www/html
 
 # The production image is built from the backend repository root so that all
-# seven services use the same reviewed Laravel runtime and dependency layer.
+# eight services use the same reviewed Laravel runtime and dependency layer.
 COPY --chown=1000:1000 services/${SERVICE_NAME}/ /var/www/html/
 
 RUN set -eu; \

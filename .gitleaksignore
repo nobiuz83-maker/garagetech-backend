@@ -3,3 +3,5 @@ d3bfb81da12ace574788fbea187731a2c8dc8b0c:docs/lot-0-internal-v2.openapi.json:gen
 d3bfb81da12ace574788fbea187731a2c8dc8b0c:docs/lot-0-internal-v2.openapi.json:generic-api-key:378
 docs/lot-0-internal-v2.openapi.json:generic-api-key:216
 docs/lot-0-internal-v2.openapi.json:generic-api-key:378
+# Synthetic test idempotency value in commit fa78128; subsequent test runs use random UUIDs.
+fa78128c2e3cc8cee640ed683926c1b2aee0b349:services/inventory-service/tests/Feature/InventorySupplierApiTest.php:generic-api-key:131

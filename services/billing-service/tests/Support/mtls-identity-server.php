@@ -53,12 +53,16 @@ while (true) {
     }
     $length = (int) ($headers['content-length'] ?? 0);
     $body = $length > 0 ? stream_get_contents($connection, $length) : '';
-    $canonical = implode("\n", [
-        $headers['x-internal-service'] ?? '', $parts[0], $parts[1], $headers['x-company-id'] ?? '-',
-        $headers['x-request-id'] ?? '', $headers['x-internal-timestamp'] ?? '', $headers['x-internal-nonce'] ?? '',
-        $headers['content-type'] ?? '-', $headers['idempotency-key'] ?? '-', $headers['if-match'] ?? '-',
-        hash('sha256', $headers['cookie'] ?? ''), hash('sha256', $headers['x-xsrf-token'] ?? ''), hash('sha256', $body),
-    ]);
+    $requestPath = parse_url($parts[1], PHP_URL_PATH) ?: '';
+    $isSessionValidation = str_ends_with($requestPath, '/identity/validate');
+    $canonical = $isSessionValidation
+        ? implode("\n", [$parts[0], $parts[1], $headers['x-internal-timestamp'] ?? '', $headers['x-internal-nonce'] ?? '', hash('sha256', $body)])
+        : implode("\n", [
+            $headers['x-internal-service'] ?? '', $parts[0], $parts[1], $headers['x-company-id'] ?? '-',
+            $headers['x-request-id'] ?? '', $headers['x-internal-timestamp'] ?? '', $headers['x-internal-nonce'] ?? '',
+            $headers['content-type'] ?? '-', $headers['idempotency-key'] ?? '-', $headers['if-match'] ?? '-',
+            hash('sha256', $headers['cookie'] ?? ''), hash('sha256', $headers['x-xsrf-token'] ?? ''), hash('sha256', $body),
+        ]);
     $peer = stream_context_get_params($connection)['options']['ssl']['peer_certificate'];
     $commonName = openssl_x509_parse($peer)['subject']['CN'] ?? '';
     $nonce = $headers['x-internal-nonce'] ?? '';
@@ -66,19 +70,22 @@ while (true) {
         && hash_equals(hash_hmac('sha256', $canonical, str_repeat('k', 48)), $headers['x-internal-signature'] ?? '')
         && ! isset($nonces[$nonce]);
     $nonces[$nonce] = true;
-    if ($valid) {
-        if ($parts[0] === 'GET') {
-            parse_str(parse_url($parts[1], PHP_URL_QUERY), $input);
-            $required = explode(',', $input['requiredPermissions']);
-        } else {
-            $input = json_decode($body, true, flags: JSON_THROW_ON_ERROR);
-            $required = $input['requiredPermissions'];
-        }
-        $payload = ['schemaVersion' => 2, 'subject' => '17', 'companyId' => $headers['x-company-id'],
-            'membershipId' => 'd96fc044-eeb5-4a26-876c-c20635cb5387', 'authorizationVersion' => 1,
-            'permissions' => $required, 'purpose' => $input['purpose'], 'requestId' => $headers['x-request-id'], 'allowed' => true];
+    if ($valid && $isSessionValidation) {
+        $payload = ['subject' => '17'];
+    } elseif ($valid) {
+        $input = json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+        $payload = ['data' => [
+            'companyId' => $headers['x-company-id'],
+            'companyStatus' => 'active',
+            'membershipStatus' => 'active',
+            'membershipId' => 'd96fc044-eeb5-4a26-876c-c20635cb5387',
+            'authorizationVersion' => 1,
+            'permissions' => $input['requiredPermissions'],
+            'authorizationPolicy' => ['version' => 1, 'distinctAuthorPermissions' => []],
+            'authorized' => true,
+        ]];
     } else {
-        $payload = ['error' => ['code' => 'MACHINE_AUTHENTICATION_FAILED', 'requestId' => $headers['x-request-id'] ?? '']];
+        $payload = ['error' => 'INVALID_REQUEST_SIGNATURE'];
     }
     $encoded = json_encode($payload, JSON_THROW_ON_ERROR);
     fwrite($connection, 'HTTP/1.1 '.($valid ? '200 OK' : '401 Unauthorized')."\r\nContent-Type: application/json\r\nContent-Length: ".strlen($encoded)."\r\nConnection: close\r\n\r\n".$encoded);

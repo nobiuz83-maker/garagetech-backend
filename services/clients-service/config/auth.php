@@ -1,9 +1,8 @@
 <?php
 
 return [
-    'defaults' => ['guard' => 'remote'],
+    'defaults' => ['guard' => 'company-identity'],
     'guards' => [
-        'remote' => ['driver' => 'remote-identity'],
         'company-identity' => ['driver' => 'company-identity'],
     ],
 ];

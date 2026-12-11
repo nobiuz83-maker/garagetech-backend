@@ -16,7 +16,8 @@ trait IsolatedDatabaseTransactions
         $connection = $this->app['db']->connection();
         $database = $connection->getDatabaseName();
         $isMemoryDatabase = $connection->getDriverName() === 'sqlite' && $database === ':memory:';
-        $isNamedTestDatabase = $connection->getDriverName() === 'mysql' && str_starts_with($database, 'vicartech_test');
+        $isNamedTestDatabase = in_array($connection->getDriverName(), ['mysql', 'mariadb'], true)
+            && str_starts_with($database, 'vicartech_test');
         if (! $isMemoryDatabase && ! $isNamedTestDatabase) {
             throw new RuntimeException('Database tests require SQLite :memory: or an isolated vicartech_test database.');
         }

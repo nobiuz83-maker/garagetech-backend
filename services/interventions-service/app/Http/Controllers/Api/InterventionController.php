@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Auth\CompanyActor;
 use App\Auth\SecurityFailure;
+use App\Http\Requests\ChangeInterventionStatusRequest;
 use App\Http\Requests\CreateInterventionRequest;
 use App\Http\Resources\InterventionResource;
 use App\Models\Intervention;
@@ -118,5 +119,38 @@ final class InterventionController
         $access->authorize($actor, $record->company_id, 'interventions.read');
 
         return response()->json(['data' => (new InterventionResource($record))->resolve($request)]);
+    }
+
+    public function changeStatus(ChangeInterventionStatusRequest $request, string $intervention, IdempotentInterventionOperation $idempotency): JsonResponse
+    {
+        /** @var CompanyActor $actor */
+        $actor = $request->user();
+        $input = $request->validated();
+        $result = $idempotency->execute($actor, 'intervention.status.'.$intervention, $request->header('Idempotency-Key'), $request->getContent(), function () use ($actor, $input, $intervention, $request): array {
+            $record = Intervention::where('company_id', $actor->companyId)->whereKey($intervention)->lockForUpdate()->first();
+            if ($record === null) {
+                throw new SecurityFailure('RESOURCE_NOT_FOUND', 404);
+            }
+            if ($record->version !== $input['version']) {
+                throw new SecurityFailure('VERSION_CONFLICT', 409);
+            }
+
+            $allowedTransitions = [
+                'planned' => ['inProgress', 'cancelled'],
+                'inProgress' => ['completed', 'cancelled'],
+            ];
+            if (! in_array($input['status'], $allowedTransitions[$record->status] ?? [], true)) {
+                throw new SecurityFailure('INTERVENTION_STATUS_TRANSITION_INVALID', 409);
+            }
+
+            $record->status = $input['status'];
+            $record->end_date = in_array($input['status'], ['completed', 'cancelled'], true) ? now()->toDateString() : null;
+            $record->version++;
+            $record->save();
+
+            return (new InterventionResource($record->refresh()))->resolve($request);
+        });
+
+        return response()->json(['data' => $result]);
     }
 }

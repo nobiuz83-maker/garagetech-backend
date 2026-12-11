@@ -50,13 +50,13 @@ jobs:
           tags: |
             ghcr.io/${{ steps.metadata.outputs.owner }}/vicartech-laravel-runtime:${{ steps.metadata.outputs.sha }}
             ghcr.io/${{ steps.metadata.outputs.owner }}/vicartech-laravel-runtime:${{ steps.metadata.outputs.branch }}
-      - name: Publish seven Laravel service images
+      - name: Publish eight Laravel service images
         env:
           IMAGE_OWNER: ${{ steps.metadata.outputs.owner }}
           IMAGE_TAG: ${{ steps.metadata.outputs.sha }}
         shell: bash
         run: |
-          services=(auth clients appointments interventions inventory billing accounting)
+          services=(auth clients appointments interventions inventory billing accounting company)
           for service_name in "${services[@]}"; do
             docker buildx build \
               --platform linux/amd64,linux/arm64 \

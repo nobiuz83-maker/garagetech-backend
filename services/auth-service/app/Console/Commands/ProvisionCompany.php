@@ -15,8 +15,9 @@ final class ProvisionCompany extends Command
 
     public function handle(): int
     {
-        if (DB::connection()->getDatabaseName() !== 'auth_db' && ! app()->environment('testing')) {
-            $this->error('Company provisioning is restricted to auth_db.');
+        if (! in_array(DB::connection()->getDatabaseName(), ['auth_db', 'vicartech_local_test_auth'], true)
+            && ! app()->environment('testing')) {
+            $this->error('Company provisioning is restricted to auth_db or vicartech_local_test_auth.');
 
             return self::FAILURE;
         }
@@ -37,11 +38,21 @@ final class ProvisionCompany extends Command
                     throw new RuntimeException('The confirmed owner ID and email do not match an AuthService account.');
                 }
 
-                $existingCompany = DB::table('companies')->whereRaw('LOWER(display_name) = ?', [mb_strtolower($displayName)])->lockForUpdate()->first();
+                $existingCompany = DB::table('companies')
+                    ->whereRaw('LOWER(display_name) = ?', [mb_strtolower($displayName)])
+                    ->lockForUpdate()
+                    ->first();
                 if ($existingCompany !== null) {
-                    $membership = DB::table('company_memberships')->where('company_id', $existingCompany->id)->where('user_id', $ownerId)->first();
+                    $membership = DB::table('company_memberships')
+                        ->where('company_id', $existingCompany->id)
+                        ->where('user_id', $ownerId)
+                        ->first();
                     $isOwner = $membership !== null && $membership->status === 'active'
-                        && DB::table('company_membership_roles')->where('membership_id', $membership->id)->where('role_id', 'owner')->whereNull('revoked_at')->exists();
+                        && DB::table('company_membership_roles')
+                            ->where('membership_id', $membership->id)
+                            ->where('role_id', 'owner')
+                            ->whereNull('revoked_at')
+                            ->exists();
                     if ($existingCompany->display_name === $displayName && $isOwner) {
                         return $existingCompany->id;
                     }

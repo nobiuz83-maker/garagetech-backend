@@ -76,6 +76,7 @@ class ClientApiTest extends TestCase
 
     public function test_authentication_uses_the_configured_auth_service_cookie_name(): void
     {
+        config()->set('remote_auth.session_cookie', 'vicartech-test-session');
         config()->set('company_security.session_cookie', 'vicartech-test-session');
         $this->withUnencryptedCookie('vicartech-test-session', 'test-session-value');
         $this->fakeCompanyIdentity();
@@ -108,6 +109,22 @@ class ClientApiTest extends TestCase
         $this->assertDatabaseCount('clients', 0);
         $this->assertDatabaseCount('owner_subjects', 0);
         $this->getJson('/api/v1/clients/'.Str::uuid())->assertStatus(503);
+    }
+
+    public function test_company_service_outage_fails_closed_before_client_data_is_read_or_written(): void
+    {
+        Http::swap(new Factory);
+        Http::fake(function (OutgoingRequest $request) {
+            if (str_contains($request->url(), '/api/internal/v1/identity/validate')) {
+                return Http::response(['subject' => '17'], 200);
+            }
+
+            return Http::response([], 503);
+        });
+
+        $this->getJson('/api/v1/clients')->assertStatus(503);
+        $this->postJson('/api/v1/clients', $this->input())->assertStatus(503);
+        $this->assertDatabaseCount('clients', 0);
     }
 
     public function test_json_updates_preserve_optional_sections_and_vehicle_relations(): void

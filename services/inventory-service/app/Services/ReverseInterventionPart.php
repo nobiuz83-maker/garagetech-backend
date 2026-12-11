@@ -14,7 +14,11 @@ final class ReverseInterventionPart
     public function reverse(CompanyActor $actor, string $interventionId, string $lineId, string $movementId, string $reason): InventoryInterventionLine
     {
         return DB::transaction(function () use ($actor, $interventionId, $lineId, $movementId, $reason): InventoryInterventionLine {
-            DB::table('company_subjects')->where('company_id', $actor->companyId)->lockForUpdate()->first();
+            $reference = DB::table('inventory_intervention_references')->where('company_id', $actor->companyId)
+                ->where('intervention_id', $interventionId)->lockForUpdate()->first();
+            if ($reference === null) {
+                throw new SecurityFailure('RESOURCE_NOT_FOUND', 404);
+            }
             if (DB::table('inventory_intervention_invoice_locks')->where('company_id', $actor->companyId)->where('intervention_id', $interventionId)->exists()) {
                 throw new SecurityFailure('INTERVENTION_INVOICED', 409);
             }

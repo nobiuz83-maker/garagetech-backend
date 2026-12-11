@@ -14,6 +14,8 @@ final class CompanyActor extends GenericUser
         public readonly int $authorizationVersion,
         public readonly array $permissions,
         public readonly string $requestId,
+        /** @var array<string, bool> */
+        public readonly array $distinctAuthorPermissions = [],
     ) {
         parent::__construct(['id' => $subject]);
     }

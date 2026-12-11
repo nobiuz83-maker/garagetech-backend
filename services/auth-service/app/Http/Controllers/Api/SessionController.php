@@ -17,10 +17,6 @@ class SessionController
         }
 
         $request->session()->regenerate();
-        if (config('company_security.enabled')) {
-            $request->session()->put('company_security.started_at', now()->timestamp);
-            $request->session()->put('auth.password_confirmed_at', now()->timestamp);
-        }
 
         return response()->noContent();
     }

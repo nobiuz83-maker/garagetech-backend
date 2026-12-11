@@ -12,11 +12,18 @@ final class InventoryMovement extends Model
 
     public $timestamps = false;
 
-    protected $fillable = ['id', 'company_id', 'product_id', 'line_id', 'type', 'quantity_delta_units', 'reason', 'actor_subject', 'occurred_at'];
+    protected $fillable = [
+        'id', 'company_id', 'product_id', 'line_id', 'location_id', 'source_type', 'source_id',
+        'type', 'quantity_delta_units', 'value_delta_cents', 'reason', 'actor_subject', 'occurred_at',
+    ];
 
     protected function casts(): array
     {
-        return ['quantity_delta_units' => 'integer', 'occurred_at' => 'immutable_datetime'];
+        return [
+            'quantity_delta_units' => 'integer',
+            'value_delta_cents' => 'integer',
+            'occurred_at' => 'immutable_datetime',
+        ];
     }
 
     public function product(): BelongsTo

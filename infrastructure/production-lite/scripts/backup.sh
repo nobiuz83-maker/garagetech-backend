@@ -28,8 +28,9 @@ declare -A service_databases=(
   [inventory]=vicartech_inventory
   [billing]=vicartech_billing
   [accounting]=vicartech_accounting
+  [company]=vicartech_company
 )
-service_names=(auth clients appointments interventions inventory billing accounting)
+service_names=(auth clients appointments interventions inventory billing accounting company)
 for service_name in "${service_names[@]}"; do
   database_name="${service_databases[$service_name]}"
   mariadb-dump --defaults-extra-file="$mysql_defaults_file" \

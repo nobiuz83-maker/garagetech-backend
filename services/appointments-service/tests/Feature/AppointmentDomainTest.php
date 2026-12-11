@@ -47,8 +47,11 @@ class AppointmentDomainTest extends TestCase
         $this->configureCompanyIdentity();
         Http::swap(new Factory);
         Http::fake(function (OutgoingRequest $request): PromiseInterface {
-            if (str_contains($request->url(), '/session/validate')) {
-                return $this->companyValidationResponse($request);
+            if (str_contains($request->url(), '/api/internal/v1/identity/validate')) {
+                return $this->sessionValidationResponse();
+            }
+            if (str_contains($request->url(), '/api/internal/v1/companies/')) {
+                return $this->companyAuthorizationResponse($request);
             }
             if ($this->clientsStatus !== 200) {
                 return Http::response(['error' => 'UNAVAILABLE'], $this->clientsStatus);
@@ -85,11 +88,12 @@ class AppointmentDomainTest extends TestCase
     public function test_company_authentication_uses_the_configured_auth_service_cookie_name(): void
     {
         config()->set('company_security.session_cookie', 'vicartech-test-session');
+        config()->set('remote_auth.session_cookie', 'vicartech-test-session');
         $this->withUnencryptedCookie('vicartech-test-session', 'test-session-value');
 
         $this->getJson('/api/v1/appointments')->assertOk();
 
-        Http::assertSent(fn (OutgoingRequest $request): bool => str_contains($request->url(), '/api/internal/v2/session/validate')
+        Http::assertSent(fn (OutgoingRequest $request): bool => str_contains($request->url(), '/api/internal/v1/identity/validate')
             && $request->hasHeader('Cookie', 'vicartech-test-session=test-session-value'));
     }
 
