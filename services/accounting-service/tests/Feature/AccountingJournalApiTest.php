@@ -113,6 +113,63 @@ final class AccountingJournalApiTest extends TestCase
         $this->assertDatabaseCount('accounting_periods', 1);
     }
 
+    public function test_expense_draft_posting_and_partial_bill_payment_are_atomic_and_company_scoped(): void
+    {
+        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')
+            ->withHeaders(['X-XSRF-TOKEN' => 'csrf', 'Idempotency-Key' => 'accounting-tax-policy-save-001'])
+            ->putJson('/api/v1/accounting/tax-policy', [
+                'gstRegistered' => true, 'gstEffectiveDate' => null, 'qstRegistered' => true, 'qstEffectiveDate' => null,
+                'taxFrequency' => 'quarterly', 'thresholdCents' => 3000000, 'thresholdExcludedInvoiceIds' => [], 'version' => 0,
+            ])->assertOk()->assertJsonPath('data.version', 1);
+
+        $billId = (string) Str::uuid();
+        $billPayload = $this->accountingBillPayload($billId);
+        $this->withHeader('Idempotency-Key', 'accounting-bill-save-operation-01')
+            ->postJson('/api/v1/accounting/bills', $billPayload)->assertCreated()
+            ->assertJsonPath('data.status', 'draft');
+
+        $this->withHeader('Idempotency-Key', 'accounting-bill-post-operation-01')
+            ->postJson('/api/v1/accounting/bills/'.$billId.'/post')->assertOk()
+            ->assertJsonPath('data.status', 'posted')->assertJsonPath('data.postedTaxStatus.gstCreditCents', 500);
+        $this->postJson('/api/v1/accounting/bills/'.$billId.'/post')->assertOk()->assertJsonPath('data.status', 'posted');
+
+        $paymentId = (string) Str::uuid();
+        $paymentPayload = ['id' => $paymentId, 'date' => '2026-12-11', 'amountCents' => 5000, 'accountId' => 'bank',
+            'method' => 'bank', 'reference' => 'SYNTHETIC-EXPENSE-PAYMENT', 'notes' => 'Test partial payment'];
+        $this->withHeader('Idempotency-Key', 'accounting-bill-payment-operation-01')
+            ->postJson('/api/v1/accounting/bills/'.$billId.'/payments', $paymentPayload)
+            ->assertCreated()->assertJsonPath('data.id', $paymentId);
+        $this->postJson('/api/v1/accounting/bills/'.$billId.'/payments', $paymentPayload)
+            ->assertCreated()->assertJsonPath('data.id', $paymentId);
+        $overpaymentPayload = [...$paymentPayload, 'id' => (string) Str::uuid(), 'amountCents' => 7000,
+            'reference' => 'SYNTHETIC-EXPENSE-OVERPAYMENT'];
+        $this->withHeader('Idempotency-Key', 'accounting-bill-overpayment-operation-01')
+            ->postJson('/api/v1/accounting/bills/'.$billId.'/payments', $overpaymentPayload)->assertStatus(409);
+
+        $this->assertDatabaseCount('accounting_bills', 1);
+        $this->assertDatabaseCount('accounting_bill_payments', 1);
+        $this->assertDatabaseCount('accounting_journal_entries', 2);
+        $this->assertDatabaseCount('accounting_journal_lines', 6);
+
+        $this->getJson('/api/v1/accounting/bills')->assertOk()
+            ->assertJsonPath('bills.0.id', $billId)->assertJsonPath('payments.0.amountCents', 5000);
+
+        $otherCompanyId = (string) Str::uuid();
+        $this->withHeader('X-Company-ID', $otherCompanyId)->getJson('/api/v1/accounting/bills')->assertOk()
+            ->assertJsonCount(0, 'bills')->assertJsonCount(0, 'payments');
+    }
+
+    public function test_bill_rejects_unverified_inventory_links(): void
+    {
+        $billId = (string) Str::uuid();
+        $payload = $this->accountingBillPayload($billId);
+        $payload['purchaseId'] = (string) Str::uuid();
+        $this->withUnencryptedCookie('vicartech-auth-session', 'opaque')
+            ->withHeaders(['X-XSRF-TOKEN' => 'csrf', 'Idempotency-Key' => 'accounting-bill-linked-operation-01'])
+            ->postJson('/api/v1/accounting/bills', $payload)->assertUnprocessable();
+        $this->assertDatabaseCount('accounting_bills', 0);
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -128,6 +185,19 @@ final class AccountingJournalApiTest extends TestCase
                 ['accountId' => 'bank', 'debitCents' => 12500, 'creditCents' => 0],
                 ['accountId' => 'otherRevenue', 'debitCents' => 0, 'creditCents' => 12500],
             ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function accountingBillPayload(string $billId): array
+    {
+        return [
+            'id' => $billId, 'kind' => 'expense', 'date' => '2026-12-10', 'documentDate' => '2026-12-10', 'dueDate' => '2026-12-20',
+            'supplierId' => null, 'number' => 'SYNTHETIC-EXPENSE-1', 'description' => 'Synthetic office supplies',
+            'categoryId' => 'supplies', 'classification' => 'current', 'netCents' => 10000, 'gstCents' => 500,
+            'qstCents' => 998, 'otherTaxCents' => 0, 'businessPercent' => 100, 'gstEligiblePercent' => 100,
+            'qstEligiblePercent' => 100, 'eligibilityReason' => 'Business purchase', 'evidenceReference' => 'SYNTHETIC-RECEIPT-1',
+            'purchaseId' => null, 'receiptId' => null, 'notes' => '',
         ];
     }
 

@@ -13,9 +13,9 @@ final class IdempotentAccountingOperation
      * @param  Closure(): array<string, mixed>  $operation
      * @return array<string, mixed>
      */
-    public function execute(CompanyActor $actor, string $operationName, string $key, string $requestBody, Closure $operation): array
+    public function execute(CompanyActor $actor, string $operationName, ?string $key, string $requestBody, Closure $operation): array
     {
-        if (! preg_match('/^[A-Za-z0-9._:-]{16,128}$/D', $key)
+        if ($key === null || ! preg_match('/^[A-Za-z0-9._:-]{16,128}$/D', $key)
             || ! preg_match('/^[a-z][a-z0-9._-]{0,63}$/D', $operationName)) {
             throw new SecurityFailure('IDEMPOTENCY_KEY_REQUIRED', 400);
         }
